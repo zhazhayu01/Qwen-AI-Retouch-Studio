@@ -1,3 +1,4 @@
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -47,6 +48,9 @@ pub struct ImgGenRequest {
     pub height: u32,
     pub seed: i64,
     pub ref_images: Vec<String>,
+    /// Direct raw PNG bytes for ComfyUI upload (zero Base64 encode/decode round-trip).
+    #[serde(skip)]
+    pub ref_images_png: Vec<Vec<u8>>,
     pub sample_params: SampleParams,
     pub lora: Vec<LoraSpec>,
     #[serde(skip)]
@@ -56,7 +60,7 @@ pub struct ImgGenRequest {
     #[serde(skip)]
     pub fallback_6step_sigmas: Option<Vec<f32>>,
     #[serde(skip)]
-    pub clean_image_data_uri: Option<String>,
+    pub clean_image_png: Option<Vec<u8>>,
     #[serde(skip)]
     pub noise_mask_png: Option<Vec<u8>>,
     #[serde(skip)]
@@ -91,8 +95,8 @@ pub enum SdJobState {
         stage: Option<String>,
     },
     Completed {
-        image_base64: String,
-        fg_mask_base64: Option<String>,
+        image_bytes: Vec<u8>,
+        fg_mask_bytes: Option<Vec<u8>>,
     },
     Cancelled,
     Failed {
@@ -222,9 +226,12 @@ impl SdClient {
                         truncate_str(&text, 300)
                     )
                 })?;
+                let image_bytes = BASE64
+                    .decode(b64.trim())
+                    .map_err(|e| format!("解码 sd-server 生成图 Base64 失败: {}", e))?;
                 Ok(SdJobState::Completed {
-                    image_base64: b64,
-                    fg_mask_base64: None,
+                    image_bytes,
+                    fg_mask_bytes: None,
                 })
             }
             "cancelled" | "canceled" => Ok(SdJobState::Cancelled),

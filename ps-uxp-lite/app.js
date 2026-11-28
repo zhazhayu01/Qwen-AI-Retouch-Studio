@@ -468,10 +468,15 @@
       $('info-engine').textContent = hasTurbo
         ? 'Qwen-Image-2.1 Turbo 9步'
         : (res.engine === 'sd_server' ? 'sd-server Qwen 2.1' : 'Qwen-Image-2.1 (Base/6步)');
-      const encBase = caps.has_goohai_encoder
-        ? 'TextEncodeQwenImage21GH (+40%)'
-        : 'Native TextEncodeQwenImage21';
-      $('info-encoder').textContent = caps.has_vosr2 ? (encBase + ' · VOSR2高清') : encBase;
+      const encBase = caps.has_fast_encoder
+        ? 'TextEncodeQwenImage21Fast (+50% 单路)'
+        : (caps.has_goohai_encoder
+          ? 'TextEncodeQwenImage21GH (+40%)'
+          : 'Native TextEncodeQwenImage21');
+      const flags = [];
+      if (caps.has_fast_saver) flags.push('极速直存');
+      if (caps.has_vosr2) flags.push('VOSR2高清');
+      $('info-encoder').textContent = flags.length ? (encBase + ' · ' + flags.join(' · ')) : encBase;
 
       const dev = Array.isArray(sd.devices) && sd.devices[0];
       if (dev && dev.vram_total) {
@@ -1414,11 +1419,11 @@
 
     LiteAPI.sendLog('INFO', 'ps-uxp-lite initialized', 'isUXP=' + PSLiteBridge.isUXP);
 
-    // Adaptive queue polling: 500ms while ComfyUI is actively running (smooth live node/step sync), 1800ms idle
+    // Adaptive queue polling: 180ms while ComfyUI is actively running (instant finish pickup), 1800ms idle
     async function queuePollLoop() {
       await pollQueueOnce();
       const hasActive = lastQueueTasks.some((t) => t.status === 'queued' || t.status === 'running');
-      setTimeout(queuePollLoop, hasActive ? 500 : 1800);
+      setTimeout(queuePollLoop, hasActive ? 180 : 1800);
     }
     setTimeout(queuePollLoop, 600);
 

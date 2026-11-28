@@ -3,7 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 
 use crate::comfy_client::ComfyClient;
 use crate::queue::TaskQueueStore;
@@ -172,6 +173,20 @@ impl InferenceBackend {
             Self::SdServer(_) => false,
         }
     }
+
+    pub async fn wait_for_update(&self, job_id: &str, max_wait: Duration) {
+        match self {
+            Self::ComfyUi(c) => c.wait_for_update(job_id, max_wait).await,
+            Self::SdServer(_) => tokio::time::sleep(max_wait).await,
+        }
+    }
+
+    pub fn take_node_timings(&self, job_id: &str) -> Option<String> {
+        match self {
+            Self::ComfyUi(c) => c.take_node_timings_summary(job_id),
+            Self::SdServer(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -218,6 +233,10 @@ pub struct ComfyUiConfig {
     pub sam3_ckpt: String,
     #[serde(default = "default_comfy_cache_device")]
     pub cache_device: String,
+    #[serde(default = "default_comfy_cache_dtype")]
+    pub cache_dtype: String,
+    #[serde(default = "default_comfy_max_infer_mp")]
+    pub max_infer_mp: f32,
     #[serde(default = "default_comfy_encoder_mode")]
     pub encoder_mode: String, // "auto" | "goohai" | "native"
     #[serde(default = "default_vosr2_model")]
@@ -236,6 +255,10 @@ pub struct ComfyUiConfig {
     pub vosr2_vae_tile_overlap: u32,
     #[serde(default = "default_vosr2_max_side")]
     pub vosr2_max_side: u32,
+    #[serde(default = "default_vosr2_max_mp")]
+    pub vosr2_max_mp: f32,
+    #[serde(default = "default_vosr2_trigger_ratio")]
+    pub vosr2_trigger_ratio: f32,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -459,6 +482,12 @@ fn default_comfy_sam3_ckpt() -> String {
 fn default_comfy_cache_device() -> String {
     "auto".to_string()
 }
+fn default_comfy_cache_dtype() -> String {
+    "int8".to_string()
+}
+fn default_comfy_max_infer_mp() -> f32 {
+    1.25
+}
 fn default_comfy_encoder_mode() -> String {
     "auto".to_string()
 }
@@ -466,7 +495,7 @@ fn default_vosr2_model() -> String {
     "VOSR2".to_string()
 }
 fn default_vosr2_dtype() -> String {
-    "bf16".to_string()
+    "fp16".to_string()
 }
 fn default_vosr2_color_alignment() -> String {
     "wavelet".to_string()
@@ -478,13 +507,19 @@ fn default_vosr2_tile_overlap() -> u32 {
     64
 }
 fn default_vosr2_vae_tile_size() -> u32 {
-    1024
+    512
 }
 fn default_vosr2_vae_tile_overlap() -> u32 {
-    128
+    64
 }
 fn default_vosr2_max_side() -> u32 {
-    4096
+    3072
+}
+fn default_vosr2_max_mp() -> f32 {
+    4.8
+}
+fn default_vosr2_trigger_ratio() -> f32 {
+    1.30
 }
 
 impl Default for BackendConfig {
@@ -507,6 +542,8 @@ impl Default for ComfyUiConfig {
             vae_fallback_name: default_comfy_vae_fallback(),
             sam3_ckpt: default_comfy_sam3_ckpt(),
             cache_device: default_comfy_cache_device(),
+            cache_dtype: default_comfy_cache_dtype(),
+            max_infer_mp: default_comfy_max_infer_mp(),
             encoder_mode: default_comfy_encoder_mode(),
             vosr2_model: default_vosr2_model(),
             vosr2_dtype: default_vosr2_dtype(),
@@ -516,6 +553,8 @@ impl Default for ComfyUiConfig {
             vosr2_vae_tile_size: default_vosr2_vae_tile_size(),
             vosr2_vae_tile_overlap: default_vosr2_vae_tile_overlap(),
             vosr2_max_side: default_vosr2_max_side(),
+            vosr2_max_mp: default_vosr2_max_mp(),
+            vosr2_trigger_ratio: default_vosr2_trigger_ratio(),
         }
     }
 }
@@ -618,7 +657,7 @@ impl AppConfig {
 pub struct SessionState {
     pub original_icc: Option<Vec<u8>>,
     pub original_exif: Option<Vec<u8>>,
-    pub original_proxy_jpeg: Vec<u8>,
+    pub original_proxy_jpeg: Option<Vec<u8>>,
     pub cached_proxy_jpeg: Option<Vec<u8>>,
     pub master_image: RgbaImage,
     pub undo_stack: VecDeque<RgbaImage>,
@@ -636,7 +675,7 @@ impl SessionState {
         master_image: RgbaImage,
         original_icc: Option<Vec<u8>>,
         original_exif: Option<Vec<u8>>,
-        original_proxy_jpeg: Vec<u8>,
+        original_proxy_jpeg: Option<Vec<u8>>,
         undo_budget_mb: usize,
         max_undo_steps: usize,
     ) -> Self {
@@ -645,7 +684,7 @@ impl SessionState {
             original_icc,
             original_exif,
             original_proxy_jpeg,
-            cached_proxy_jpeg: Some(initial_proxy),
+            cached_proxy_jpeg: initial_proxy,
             master_image,
             undo_stack: VecDeque::new(),
             redo_stack: VecDeque::new(),
@@ -775,6 +814,8 @@ pub struct PendingJob {
     pub hd_restored: bool,
     pub hd_target_w: u32,
     pub hd_target_h: u32,
+    pub prep_ms: u64,
+    pub upload_submit_ms: u64,
     pub started_at: Instant,
 }
 
@@ -797,6 +838,7 @@ pub struct AppState {
     pub ui_sync: RwLock<UiSyncState>,
     pub samples: Mutex<SampleStore>,
     pub queue: Mutex<TaskQueueStore>,
+    pub queue_notify: Arc<Notify>,
     pub sessions: RwLock<HashMap<String, Arc<Mutex<SessionState>>>>,
     pub pending_jobs: Mutex<HashMap<String, PendingJob>>,
     pub completed_jobs: Mutex<HashMap<String, JobTelemetry>>,
@@ -829,6 +871,7 @@ impl AppState {
             ui_sync: RwLock::new(ui_sync),
             samples: Mutex::new(SampleStore::load_or_init()),
             queue: Mutex::new(TaskQueueStore::new()),
+            queue_notify: Arc::new(Notify::new()),
             sessions: RwLock::new(HashMap::new()),
             pending_jobs: Mutex::new(HashMap::new()),
             completed_jobs: Mutex::new(HashMap::new()),

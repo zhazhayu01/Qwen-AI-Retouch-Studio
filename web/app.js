@@ -2985,11 +2985,11 @@
     pullUiSyncFromServer(true);
     pollQueueOnce();
 
-    // Adaptive queue polling (500ms running, 1800ms idle)
+    // Adaptive queue polling (200ms running, 1800ms idle)
     async function queueLoop() {
       await pollQueueOnce();
       const active = ws.lastQueueTasks.some((t) => t.status === "queued" || t.status === "running");
-      setTimeout(queueLoop, active ? 500 : 1800);
+      setTimeout(queueLoop, active ? 200 : 1800);
     }
     setTimeout(queueLoop, 600);
 

@@ -7,17 +7,21 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::Notify;
 
 use crate::sd_client::{HealthStatus, ImgGenRequest, LoraSpec, SdJobState};
 use crate::state::ComfyUiConfig;
 
 #[derive(Debug, Clone, Default)]
 pub struct ComfyCapabilities {
+    pub has_fast_encoder: bool,
+    pub has_fast_saver: bool,
     pub has_goohai_encoder: bool,
     pub has_vosr2: bool,
     pub available_loras: Vec<String>,
     pub available_unets: Vec<String>,
     pub available_vaes: Vec<String>,
+    pub probed_at: Option<Instant>,
 }
 
 #[derive(Debug, Clone)]
@@ -28,6 +32,12 @@ struct ComfyLiveProgress {
     stage: String,
     current_node: Option<String>,
     error: Option<String>,
+    finished: bool,
+    node_started_at: Option<(String, Instant)>,
+    node_first_progress_at: Option<(String, Instant)>,
+    node_last_progress_at: Option<(String, Instant)>,
+    /// (node_id, total_ms, optional (p1_ms, mid_ms, post_ms))
+    node_durations_ms: Vec<(String, u64, Option<(u64, u64, u64)>)>,
     updated_at: Instant,
 }
 
@@ -38,6 +48,7 @@ pub struct ComfyClient {
     http: Client,
     caps: Arc<RwLock<Option<ComfyCapabilities>>>,
     live_progress: Arc<RwLock<HashMap<String, ComfyLiveProgress>>>,
+    ws_notify: Arc<Notify>,
 }
 
 impl ComfyClient {
@@ -50,11 +61,13 @@ impl ComfyClient {
             .expect("Failed to initialize ComfyUI HTTP client");
         let live_progress: Arc<RwLock<HashMap<String, ComfyLiveProgress>>> =
             Arc::new(RwLock::new(HashMap::new()));
+        let ws_notify = Arc::new(Notify::new());
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let ws_base = base_url.clone();
             let ws_map = live_progress.clone();
+            let ws_ntf = ws_notify.clone();
             handle.spawn(async move {
-                run_comfy_ws_progress_loop(ws_base, ws_map).await;
+                run_comfy_ws_progress_loop(ws_base, ws_map, ws_ntf).await;
             });
         }
         Self {
@@ -63,7 +76,26 @@ impl ComfyClient {
             http,
             caps: Arc::new(RwLock::new(None)),
             live_progress,
+            ws_notify,
         }
+    }
+
+    async fn check_node_exists(&self, node_name: &str) -> bool {
+        let url = format!("{}/object_info/{}", self.base_url, node_name);
+        if let Ok(r) = self
+            .http
+            .get(&url)
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await
+        {
+            if r.status().is_success() {
+                if let Ok(j) = r.json::<Value>().await {
+                    return j.get(node_name).is_some();
+                }
+            }
+        }
+        false
     }
 
     pub async fn probe_capabilities(&self, force_refresh: bool) -> ComfyCapabilities {
@@ -75,46 +107,35 @@ impl ComfyClient {
             }
         }
 
-        let mut caps = ComfyCapabilities::default();
+        // Probe all ComfyUI node capabilities in parallel (7x lower latency than sequential GETs)
+        let (
+            has_fast_encoder,
+            has_fast_saver,
+            has_goohai_encoder,
+            has_vosr2,
+            available_loras,
+            available_unets,
+            available_vaes,
+        ) = tokio::join!(
+            self.check_node_exists("TextEncodeQwenImage21Fast"),
+            self.check_node_exists("SaveImageFastTemp"),
+            self.check_node_exists("TextEncodeQwenImage21GH"),
+            self.check_node_exists("VOSR2Upscale"),
+            self.fetch_combo_choices("LoraLoaderModelOnly", "lora_name"),
+            self.fetch_combo_choices("UNETLoader", "unet_name"),
+            self.fetch_combo_choices("VAELoader", "vae_name"),
+        );
 
-        // Check if Goohaitools TextEncodeQwenImage21GH node is installed (40% faster CFG=1 encoding)
-        let enc_url = format!("{}/object_info/TextEncodeQwenImage21GH", self.base_url);
-        if let Ok(r) = self
-            .http
-            .get(&enc_url)
-            .timeout(Duration::from_secs(3))
-            .send()
-            .await
-        {
-            if r.status().is_success() {
-                if let Ok(j) = r.json::<Value>().await {
-                    caps.has_goohai_encoder = j.get("TextEncodeQwenImage21GH").is_some();
-                }
-            }
-        }
-
-        // Check if ComfyUI-VOSR2 (one-step 1.4B HD super-resolution) is installed
-        let vosr_url = format!("{}/object_info/VOSR2Upscale", self.base_url);
-        if let Ok(r) = self
-            .http
-            .get(&vosr_url)
-            .timeout(Duration::from_secs(3))
-            .send()
-            .await
-        {
-            if r.status().is_success() {
-                if let Ok(j) = r.json::<Value>().await {
-                    caps.has_vosr2 = j.get("VOSR2Upscale").is_some();
-                }
-            }
-        }
-
-        // Fetch installed LoRA / UNET / VAE lists from ComfyUI object_info
-        caps.available_loras = self
-            .fetch_combo_choices("LoraLoaderModelOnly", "lora_name")
-            .await;
-        caps.available_unets = self.fetch_combo_choices("UNETLoader", "unet_name").await;
-        caps.available_vaes = self.fetch_combo_choices("VAELoader", "vae_name").await;
+        let caps = ComfyCapabilities {
+            has_fast_encoder,
+            has_fast_saver,
+            has_goohai_encoder,
+            has_vosr2,
+            available_loras,
+            available_unets,
+            available_vaes,
+            probed_at: Some(Instant::now()),
+        };
 
         if let Ok(mut guard) = self.caps.write() {
             *guard = Some(caps.clone());
@@ -126,6 +147,14 @@ impl ComfyClient {
         let cached = self.probe_capabilities(false).await;
         if cached.has_vosr2 {
             return true;
+        }
+        // Only re-probe if cache is older than 30s (avoids repeated /object_info storms on every job)
+        let stale = cached
+            .probed_at
+            .map(|t| t.elapsed() > Duration::from_secs(30))
+            .unwrap_or(true);
+        if !stale {
+            return false;
         }
         self.probe_capabilities(true).await.has_vosr2
     }
@@ -177,11 +206,20 @@ impl ComfyClient {
             .unwrap_or_else(|_| json!({ "raw_text": text }));
 
         if ok {
-            let caps = self.probe_capabilities(true).await;
+            let need_refresh = self
+                .caps
+                .read()
+                .ok()
+                .and_then(|g| g.as_ref().and_then(|c| c.probed_at))
+                .map(|t| t.elapsed() > Duration::from_secs(30))
+                .unwrap_or(true);
+            let caps = self.probe_capabilities(need_refresh).await;
             if let Some(obj) = raw.as_object_mut() {
                 obj.insert(
                     "capabilities".to_string(),
                     json!({
+                        "has_fast_encoder": caps.has_fast_encoder,
+                        "has_fast_saver": caps.has_fast_saver,
                         "has_goohai_encoder": caps.has_goohai_encoder,
                         "has_vosr2": caps.has_vosr2,
                         "available_loras": caps.available_loras,
@@ -903,11 +941,11 @@ impl ComfyClient {
     }
 
     pub async fn submit_img_gen(&self, req: &ImgGenRequest) -> Result<String, String> {
-        if req.ref_images.is_empty() {
+        if req.ref_images_png.is_empty() && req.ref_images.is_empty() {
             return Err("缺少参考图 ref_images".to_string());
         }
 
-        // 0. Probe ComfyUI capabilities (cached; detects Turbo UNET, BF16 VAE, GH encoder & installed LoRAs)
+        // 0. Probe ComfyUI capabilities (cached; detects Fast CFG=1 encoder, Fast saver, Turbo UNET, VOSR2 & LoRAs)
         let caps = self.probe_capabilities(false).await;
 
         // Resolve UNET: prefer Qwen-Image-2.1-Turbo (9-step) in fast mode when installed;
@@ -950,53 +988,75 @@ impl ComfyClient {
 
         let resolved_loras = resolve_comfy_loras(&effective_loras, &caps.available_loras)?;
 
-        let use_gh_encoder = match self.cfg.encoder_mode.to_ascii_lowercase().as_str() {
-            "goohai" => req.sample_params.guidance.txt_cfg <= 1.01,
-            "native" => false,
-            _ => caps.has_goohai_encoder && req.sample_params.guidance.txt_cfg <= 1.01,
-        };
         let use_basic_guider = req.sample_params.guidance.txt_cfg <= 1.01;
+        let enc_mode = self.cfg.encoder_mode.to_ascii_lowercase();
+        let use_fast_encoder = use_basic_guider
+            && caps.has_fast_encoder
+            && enc_mode != "native"
+            && enc_mode != "goohai";
+        let use_gh_encoder = !use_fast_encoder
+            && match enc_mode.as_str() {
+                "goohai" => use_basic_guider,
+                "native" => false,
+                _ => caps.has_goohai_encoder && use_basic_guider,
+            };
+        let encoder_name = if use_fast_encoder {
+            "TextEncodeQwenImage21Fast"
+        } else if use_gh_encoder {
+            "TextEncodeQwenImage21GH"
+        } else {
+            "TextEncodeQwenImage21"
+        };
+        let saver_name = if caps.has_fast_saver {
+            "SaveImageFastTemp"
+        } else {
+            "PreviewImage"
+        };
 
         println!(
-            "[COMFY] unet={} vae={} encoder={} guider={} loras={:?}",
+            "[COMFY] unet={} vae={} encoder={} saver={} guider={} loras={:?}",
             chosen_unet,
             chosen_vae,
-            if use_gh_encoder { "TextEncodeQwenImage21GH" } else { "TextEncodeQwenImage21" },
+            encoder_name,
+            saver_name,
             if use_basic_guider { "BasicGuider" } else { "CFGGuider" },
             resolved_loras
         );
 
-        // 1. Decode and upload all reference images (image_1 = marked/clean crop, optional image_2 = reference)
-        let mut uploaded_files: Vec<String> = Vec::with_capacity(req.ref_images.len());
-        for (idx, ref_uri) in req.ref_images.iter().enumerate() {
-            let b64_clean = match ref_uri.find("base64,") {
-                Some(pos) => &ref_uri[pos + 7..],
-                None => ref_uri.as_str(),
-            };
-            let png_bytes = BASE64
-                .decode(b64_clean.trim())
-                .map_err(|e| format!("解码参考图 #{} Base64 失败: {}", idx + 1, e))?;
+        // 1. Upload reference images directly from raw PNG bytes (zero redundant Base64 round-trip!)
+        let mut uploaded_files: Vec<String> = Vec::new();
+        if !req.ref_images_png.is_empty() {
+            uploaded_files.reserve(req.ref_images_png.len());
+            for (idx, png_bytes) in req.ref_images_png.iter().enumerate() {
+                let upload_name = format!("pe_ref{}_{}.png", idx + 1, uuid::Uuid::new_v4().simple());
+                let uploaded = self.upload_image(&upload_name, png_bytes.clone()).await?;
+                uploaded_files.push(uploaded);
+            }
+        } else {
+            uploaded_files.reserve(req.ref_images.len());
+            for (idx, ref_uri) in req.ref_images.iter().enumerate() {
+                let b64_clean = match ref_uri.find("base64,") {
+                    Some(pos) => &ref_uri[pos + 7..],
+                    None => ref_uri.as_str(),
+                };
+                let png_bytes = BASE64
+                    .decode(b64_clean.trim())
+                    .map_err(|e| format!("解码参考图 #{} Base64 失败: {}", idx + 1, e))?;
 
-            let upload_name = format!(
-                "pe_ref{}_{}.png",
-                idx + 1,
-                uuid::Uuid::new_v4().simple()
-            );
-            let uploaded = self.upload_image(&upload_name, png_bytes).await?;
-            uploaded_files.push(uploaded);
+                let upload_name = format!(
+                    "pe_ref{}_{}.png",
+                    idx + 1,
+                    uuid::Uuid::new_v4().simple()
+                );
+                let uploaded = self.upload_image(&upload_name, png_bytes).await?;
+                uploaded_files.push(uploaded);
+            }
         }
 
         // Optional clean unmarked crop upload (for uncontaminated latent anchoring when visual markers are drawn)
-        let uploaded_clean_file: Option<String> = if let Some(clean_uri) = req.clean_image_data_uri.as_deref() {
-            let b64_clean = match clean_uri.find("base64,") {
-                Some(pos) => &clean_uri[pos + 7..],
-                None => clean_uri,
-            };
-            let png_bytes = BASE64
-                .decode(b64_clean.trim())
-                .map_err(|e| format!("解码干净底图 Base64 失败: {}", e))?;
+        let uploaded_clean_file: Option<String> = if let Some(clean_png) = req.clean_image_png.as_ref() {
             let upload_name = format!("pe_clean_{}.png", uuid::Uuid::new_v4().simple());
-            Some(self.upload_image(&upload_name, png_bytes).await?)
+            Some(self.upload_image(&upload_name, clean_png.clone()).await?)
         } else {
             None
         };
@@ -1060,7 +1120,10 @@ impl ComfyClient {
         te_inputs.insert("vae".to_string(), json!(["3", 0]));
         te_inputs.insert("prompt".to_string(), json!(req.prompt));
         te_inputs.insert("negative_prompt".to_string(), json!(req.negative_prompt));
-        if use_gh_encoder {
+        if use_fast_encoder {
+            te_inputs.insert("resolution".to_string(), json!(0));
+            te_inputs.insert("skip_negative".to_string(), json!(true));
+        } else if use_gh_encoder {
             te_inputs.insert("latent_width".to_string(), json!(req.width));
             te_inputs.insert("latent_height".to_string(), json!(req.height));
             te_inputs.insert("mode".to_string(), json!("填充"));
@@ -1085,7 +1148,9 @@ impl ComfyClient {
             } else {
                 load_node_id
             };
-            let key = if use_gh_encoder {
+            let key = if use_fast_encoder {
+                format!("image_{}", idx + 1)
+            } else if use_gh_encoder {
                 format!("image_{:02}", idx + 1)
             } else {
                 format!("images.image_{}", idx + 1)
@@ -1111,7 +1176,7 @@ impl ComfyClient {
             current_model_node = node_id;
         }
 
-        // Node 20: QwenImage21Cache (KV-caches reference images across steps!)
+        // Node 20: QwenImage21Cache (KV-caches reference images across steps; int8 halves VRAM at bf16 accuracy)
         graph.insert(
             "20".to_string(),
             json!({
@@ -1119,21 +1184,16 @@ impl ComfyClient {
                 "inputs": {
                     "model": [current_model_node, 0],
                     "device": self.cfg.cache_device,
-                    "dtype": "default"
+                    "dtype": self.cfg.cache_dtype
                 }
             }),
         );
 
-        // Node 21: TextEncodeQwenImage21GH (40% faster CFG=1) or native TextEncodeQwenImage21
-        let encoder_class = if use_gh_encoder {
-            "TextEncodeQwenImage21GH"
-        } else {
-            "TextEncodeQwenImage21"
-        };
+        // Node 21: TextEncodeQwenImage21Fast (50% faster single-pass CFG=1) / GH / native fallback
         graph.insert(
             "21".to_string(),
             json!({
-                "class_type": encoder_class,
+                "class_type": encoder_name,
                 "inputs": Value::Object(te_inputs)
             }),
         );
@@ -1420,32 +1480,63 @@ impl ComfyClient {
                     }
                 }),
             );
-            graph.insert(
-                "41".to_string(),
-                json!({
-                    "class_type": "TextEncodeQwenImage21",
-                    "inputs": {
-                        "clip": ["2", 0],
-                        "vae": ["3", 0],
-                        "prompt": h_prompt,
-                        "negative_prompt": "",
-                        "resolution": 0,
-                        "images.image_1": ["40", 0]
-                    }
-                }),
-            );
-            graph.insert(
-                "42".to_string(),
-                json!({
-                    "class_type": "CFGGuider",
-                    "inputs": {
-                        "model": ["20", 0],
-                        "positive": ["41", 0],
-                        "negative": ["41", 1],
-                        "cfg": req.sample_params.guidance.txt_cfg
-                    }
-                }),
-            );
+            if use_fast_encoder {
+                graph.insert(
+                    "41".to_string(),
+                    json!({
+                        "class_type": "TextEncodeQwenImage21Fast",
+                        "inputs": {
+                            "clip": ["2", 0],
+                            "vae": ["3", 0],
+                            "prompt": h_prompt,
+                            "negative_prompt": "",
+                            "resolution": 0,
+                            "skip_negative": true,
+                            "image_1": ["40", 0]
+                        }
+                    }),
+                );
+            } else {
+                graph.insert(
+                    "41".to_string(),
+                    json!({
+                        "class_type": "TextEncodeQwenImage21",
+                        "inputs": {
+                            "clip": ["2", 0],
+                            "vae": ["3", 0],
+                            "prompt": h_prompt,
+                            "negative_prompt": "",
+                            "resolution": 0,
+                            "images.image_1": ["40", 0]
+                        }
+                    }),
+                );
+            }
+            if use_basic_guider {
+                graph.insert(
+                    "42".to_string(),
+                    json!({
+                        "class_type": "BasicGuider",
+                        "inputs": {
+                            "model": ["20", 0],
+                            "conditioning": ["41", 0]
+                        }
+                    }),
+                );
+            } else {
+                graph.insert(
+                    "42".to_string(),
+                    json!({
+                        "class_type": "CFGGuider",
+                        "inputs": {
+                            "model": ["20", 0],
+                            "positive": ["41", 0],
+                            "negative": ["41", 1],
+                            "cfg": req.sample_params.guidance.txt_cfg
+                        }
+                    }),
+                );
+            }
             graph.insert(
                 "45".to_string(),
                 json!({
@@ -1581,11 +1672,11 @@ impl ComfyClient {
             final_image_node
         };
 
-        // Node 28: PreviewImage (saves final image to ComfyUI/temp so ComfyUI/output stays clean)
+        // Node 28: SaveImageFastTemp (lossless compress_level=0 PNG, 5-10x faster) or PreviewImage fallback
         graph.insert(
             "28".to_string(),
             json!({
-                "class_type": "PreviewImage",
+                "class_type": saver_name,
                 "inputs": {
                     "images": [output_image_node, 0]
                 }
@@ -1672,7 +1763,75 @@ impl ComfyClient {
         Ok(name)
     }
 
+    /// Event-driven wait for WebSocket progress or completion (sub-2ms wakeup when ComfyUI finishes!).
+    pub async fn wait_for_update(&self, prompt_id: &str, max_wait: Duration) {
+        let notified = self.ws_notify.notified();
+        if let Ok(guard) = self.live_progress.read() {
+            if let Some(lp) = guard.get(prompt_id) {
+                if lp.finished || lp.error.is_some() {
+                    return;
+                }
+            }
+        }
+        let _ = tokio::time::timeout(max_wait, notified).await;
+    }
+
+    /// Return & consume formatted per-node ComfyUI execution timings collected via WebSocket.
+    pub fn take_node_timings_summary(&self, prompt_id: &str) -> Option<String> {
+        let mut guard = self.live_progress.write().ok()?;
+        let lp = guard.get_mut(prompt_id)?;
+        if lp.node_durations_ms.is_empty() {
+            return None;
+        }
+        let parts: Vec<String> = lp
+            .node_durations_ms
+            .iter()
+            .filter(|(_, ms, _)| *ms >= 5)
+            .map(|(nid, ms, sub)| {
+                if let Some((p1, mid, post)) = sub {
+                    if *ms >= 500 {
+                        return format!(
+                            "#{}_{}={}ms(p1={},mid={},post={})",
+                            nid,
+                            short_node_tag(nid),
+                            ms,
+                            p1,
+                            mid,
+                            post
+                        );
+                    }
+                }
+                format!("#{}_{}={}ms", nid, short_node_tag(nid), ms)
+            })
+            .collect();
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(" "))
+        }
+    }
+
     pub async fn get_job(&self, prompt_id: &str) -> Result<SdJobState, String> {
+        // 0. Fast-path: while WebSocket actively reports running (not finished & fresh < 2.5s),
+        // avoid redundant HTTP GET /history + /queue round-trips!
+        if let Ok(guard) = self.live_progress.read() {
+            if let Some(lp) = guard.get(prompt_id) {
+                if let Some(ref err_msg) = lp.error {
+                    return Ok(SdJobState::Failed {
+                        error: err_msg.clone(),
+                    });
+                }
+                if !lp.finished && lp.updated_at.elapsed() < Duration::from_millis(2500) {
+                    return Ok(SdJobState::Running {
+                        progress: lp.progress.clamp(0.08, 0.99),
+                        step: lp.step,
+                        total_steps: lp.total_steps,
+                        stage: Some(lp.stage.clone()),
+                    });
+                }
+            }
+        }
+
         // 1. Check /history/{prompt_id}
         let hist_url = format!("{}/history/{}", self.base_url, prompt_id);
         let resp = self
@@ -1700,24 +1859,23 @@ impl ComfyClient {
                     return Ok(SdJobState::Failed { error: msg });
                 }
 
-                // Look for output image from PreviewImage node "28" (and optional fg mask node "32")
+                // Look for output image from SaveImageFastTemp / PreviewImage node "28" (and optional fg mask node "32")
                 if let Some(img_info) = find_node_output_image(entry, "28")
                     .or_else(|| find_first_output_image(entry))
                 {
                     let bytes = self
                         .fetch_view_image(&img_info.0, &img_info.1, &img_info.2)
                         .await?;
-                    let fg_mask_base64 = if let Some(m_info) = find_node_output_image(entry, "32") {
-                        match self.fetch_view_image(&m_info.0, &m_info.1, &m_info.2).await {
-                            Ok(m_bytes) => Some(BASE64.encode(&m_bytes)),
-                            Err(_) => None,
-                        }
+                    let fg_mask_bytes = if let Some(m_info) = find_node_output_image(entry, "32") {
+                        self.fetch_view_image(&m_info.0, &m_info.1, &m_info.2)
+                            .await
+                            .ok()
                     } else {
                         None
                     };
                     return Ok(SdJobState::Completed {
-                        image_base64: BASE64.encode(&bytes),
-                        fg_mask_base64,
+                        image_bytes: bytes,
+                        fg_mask_bytes,
                     });
                 }
 
@@ -1784,18 +1942,17 @@ impl ComfyClient {
                         let bytes = self
                             .fetch_view_image(&img_info.0, &img_info.1, &img_info.2)
                             .await?;
-                        let fg_mask_base64 =
+                        let fg_mask_bytes =
                             if let Some(m_info) = find_node_output_image(entry, "32") {
                                 self.fetch_view_image(&m_info.0, &m_info.1, &m_info.2)
                                     .await
                                     .ok()
-                                    .map(|b| BASE64.encode(&b))
                             } else {
                                 None
                             };
                         return Ok(SdJobState::Completed {
-                            image_base64: BASE64.encode(&bytes),
-                            fg_mask_base64,
+                            image_bytes: bytes,
+                            fg_mask_bytes,
                         });
                     }
                 }
@@ -2085,10 +2242,72 @@ fn describe_comfy_node(node_id: &str) -> (&'static str, f32) {
     }
 }
 
+fn short_node_tag(node_id: &str) -> &'static str {
+    match node_id {
+        "1" => "unet",
+        "2" => "clip",
+        "3" => "vae",
+        "4" | "5" | "6" | "7" | "8" => "load",
+        "10" | "11" | "12" | "13" | "14" => "lora",
+        "17" | "18" | "19" => "nmask",
+        "20" => "kvcache",
+        "21" => "encode",
+        "22" | "23" | "24" | "25" => "prep",
+        "26" => "sample",
+        "27" => "vaedec",
+        "28" => "save",
+        "30" | "31" | "32" | "33" | "34" | "35" => "fgseg",
+        "40" | "41" | "42" | "45" => "p2prep",
+        "46" => "p2sample",
+        "47" => "p2vae",
+        "48" | "49" | "52" => "vosrprep",
+        "50" => "vosrload",
+        "51" => "vosr2",
+        _ => "node",
+    }
+}
+
+fn finish_active_node_timer(entry: &mut ComfyLiveProgress, now: Instant) {
+    let first_prog = entry.node_first_progress_at.take();
+    let last_prog = entry.node_last_progress_at.take();
+    if let Some((prev_nid, started)) = entry.node_started_at.take() {
+        let ms = now.duration_since(started).as_millis() as u64;
+        let sub = match (first_prog, last_prog) {
+            (Some((fnid, ft)), Some((lnid, lt))) if fnid == prev_nid && lnid == prev_nid => {
+                let p1 = ft.saturating_duration_since(started).as_millis() as u64;
+                let mid = lt.saturating_duration_since(ft).as_millis() as u64;
+                let post = now.saturating_duration_since(lt).as_millis() as u64;
+                Some((p1, mid, post))
+            }
+            _ => None,
+        };
+        entry.node_durations_ms.push((prev_nid, ms, sub));
+    }
+}
+
+fn record_node_progress_tick(entry: &mut ComfyLiveProgress, nid: &str, val: u32, now: Instant) {
+    if val == 0 {
+        return;
+    }
+    if nid != "26" && nid != "46" && nid != "51" {
+        return;
+    }
+    let same_first = entry
+        .node_first_progress_at
+        .as_ref()
+        .map(|(k, _)| k.as_str() == nid)
+        .unwrap_or(false);
+    if !same_first {
+        entry.node_first_progress_at = Some((nid.to_string(), now));
+    }
+    entry.node_last_progress_at = Some((nid.to_string(), now));
+}
+
 fn handle_comfy_ws_event(
     text: &str,
     active_prompt_id: &mut Option<String>,
     live_map: &Arc<RwLock<HashMap<String, ComfyLiveProgress>>>,
+    ws_notify: &Arc<Notify>,
 ) {
     let Ok(val) = serde_json::from_str::<Value>(text) else {
         return;
@@ -2109,198 +2328,258 @@ fn handle_comfy_ws_event(
         return;
     };
 
-    let Ok(mut map) = live_map.write() else {
-        return;
-    };
+    let now = Instant::now();
+    let mut should_notify = false;
+    {
+        let Ok(mut map) = live_map.write() else {
+            return;
+        };
 
-    // Prune stale entries older than 10 minutes
-    if map.len() > 64 {
-        let now = Instant::now();
-        map.retain(|_, v| now.duration_since(v.updated_at) < Duration::from_secs(600));
-    }
+        // Prune stale entries older than 10 minutes
+        if map.len() > 64 {
+            map.retain(|_, v| now.duration_since(v.updated_at) < Duration::from_secs(600));
+        }
 
-    match ev_type {
-        "execution_start" => {
-            map.insert(
-                pid,
-                ComfyLiveProgress {
-                    progress: 0.09,
+        match ev_type {
+            "execution_start" => {
+                map.insert(
+                    pid,
+                    ComfyLiveProgress {
+                        progress: 0.09,
+                        step: None,
+                        total_steps: None,
+                        stage: "启动 ComfyUI 工作流...".to_string(),
+                        current_node: None,
+                        error: None,
+                        finished: false,
+                        node_started_at: None,
+                        node_first_progress_at: None,
+                        node_last_progress_at: None,
+                        node_durations_ms: Vec::with_capacity(16),
+                        updated_at: now,
+                    },
+                );
+                should_notify = true;
+            }
+            "execution_cached" => {
+                let entry = map.entry(pid).or_insert_with(|| ComfyLiveProgress {
+                    progress: 0.16,
                     step: None,
                     total_steps: None,
-                    stage: "启动 ComfyUI 工作流...".to_string(),
+                    stage: "复用已缓存模型...".to_string(),
                     current_node: None,
                     error: None,
-                    updated_at: Instant::now(),
-                },
-            );
-        }
-        "execution_cached" => {
-            let entry = map.entry(pid).or_insert_with(|| ComfyLiveProgress {
-                progress: 0.16,
-                step: None,
-                total_steps: None,
-                stage: "复用已缓存模型...".to_string(),
-                current_node: None,
-                error: None,
-                updated_at: Instant::now(),
-            });
-            entry.progress = entry.progress.max(0.16);
-            entry.stage = "复用已缓存模型...".to_string();
-            entry.updated_at = Instant::now();
-        }
-        "executing" => {
-            let node_val = data.get("node");
-            if node_val.map(|v| v.is_null()).unwrap_or(true) {
-                if let Some(entry) = map.get_mut(&pid) {
-                    entry.progress = 0.99;
-                    entry.stage = "推理完成，回传图像...".to_string();
-                    entry.current_node = None;
-                    entry.updated_at = Instant::now();
-                }
-                *active_prompt_id = None;
-            } else if let Some(node_id) = node_val.and_then(|v| v.as_str()) {
-                let (label, base_p) = describe_comfy_node(node_id);
-                let stage_text = if label == "执行节点中..." {
-                    format!("执行节点 #{}...", node_id)
-                } else {
-                    label.to_string()
-                };
-                let entry = map.entry(pid).or_insert_with(|| ComfyLiveProgress {
-                    progress: base_p,
-                    step: None,
-                    total_steps: None,
-                    stage: stage_text.clone(),
-                    current_node: Some(node_id.to_string()),
-                    error: None,
-                    updated_at: Instant::now(),
+                    finished: false,
+                    node_started_at: None,
+                    node_first_progress_at: None,
+                    node_last_progress_at: None,
+                    node_durations_ms: Vec::with_capacity(16),
+                    updated_at: now,
                 });
-                entry.progress = entry.progress.max(base_p);
-                entry.stage = stage_text;
-                entry.current_node = Some(node_id.to_string());
-                if node_id != "26" && node_id != "46" && node_id != "51" {
-                    entry.step = None;
-                    entry.total_steps = None;
-                }
-                entry.updated_at = Instant::now();
+                entry.progress = entry.progress.max(0.16);
+                entry.stage = "复用已缓存模型...".to_string();
+                entry.updated_at = now;
             }
-        }
-        "progress" => {
-            let val_u = data.get("value").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-            let max_u = data.get("max").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-            let node_opt = data
-                .get("node")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-            if max_u > 0 {
-                let frac = (val_u as f32 / max_u as f32).clamp(0.0, 1.0);
-                let entry = map.entry(pid).or_insert_with(|| ComfyLiveProgress {
-                    progress: 0.32,
-                    step: Some(val_u),
-                    total_steps: Some(max_u),
-                    stage: format!("采样推理 {}/{} 步", val_u, max_u),
-                    current_node: node_opt.clone(),
-                    error: None,
-                    updated_at: Instant::now(),
-                });
-                let eff_node = node_opt
-                    .as_deref()
-                    .or(entry.current_node.as_deref())
-                    .unwrap_or("");
-                if eff_node == "51" {
-                    entry.progress = 0.87 + frac * 0.11;
-                    entry.step = Some(val_u);
-                    entry.total_steps = Some(max_u);
-                    entry.stage = format!("VOSR2 高清修复 {}/{} 块", val_u, max_u);
-                } else {
-                    entry.progress = 0.32 + frac * 0.48;
-                    entry.step = Some(val_u);
-                    entry.total_steps = Some(max_u);
-                    entry.stage = format!("采样推理 {}/{} 步", val_u, max_u);
+            "executing" => {
+                let node_val = data.get("node");
+                if node_val.map(|v| v.is_null()).unwrap_or(true) {
+                    if let Some(entry) = map.get_mut(&pid) {
+                        finish_active_node_timer(entry, now);
+                        entry.progress = 0.99;
+                        entry.stage = "推理完成，回传图像...".to_string();
+                        entry.current_node = None;
+                        entry.finished = true;
+                        entry.updated_at = now;
+                    }
+                    *active_prompt_id = None;
+                    should_notify = true;
+                } else if let Some(node_id) = node_val.and_then(|v| v.as_str()) {
+                    let (label, base_p) = describe_comfy_node(node_id);
+                    let stage_text = if label == "执行节点中..." {
+                        format!("执行节点 #{}...", node_id)
+                    } else {
+                        label.to_string()
+                    };
+                    let entry = map.entry(pid).or_insert_with(|| ComfyLiveProgress {
+                        progress: base_p,
+                        step: None,
+                        total_steps: None,
+                        stage: stage_text.clone(),
+                        current_node: Some(node_id.to_string()),
+                        error: None,
+                        finished: false,
+                        node_started_at: None,
+                        node_first_progress_at: None,
+                        node_last_progress_at: None,
+                        node_durations_ms: Vec::with_capacity(16),
+                        updated_at: now,
+                    });
+                    finish_active_node_timer(entry, now);
+                    entry.node_started_at = Some((node_id.to_string(), now));
+                    entry.progress = entry.progress.max(base_p);
+                    entry.stage = stage_text;
+                    entry.current_node = Some(node_id.to_string());
+                    if node_id != "26" && node_id != "46" && node_id != "51" {
+                        entry.step = None;
+                        entry.total_steps = None;
+                    }
+                    entry.updated_at = now;
+                    should_notify = true;
                 }
-                entry.updated_at = Instant::now();
             }
-        }
-        "progress_state" => {
-            if let Some(nodes) = data.get("nodes").and_then(|v| v.as_object()) {
-                for (nid, nobj) in nodes {
-                    let st = nobj.get("state").and_then(|v| v.as_str()).unwrap_or("");
-                    if st == "running" {
-                        let val_u = nobj.get("value").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                        let max_u = nobj.get("max").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                        let (label, base_p) = describe_comfy_node(nid);
-                        let entry = map.entry(pid.clone()).or_insert_with(|| ComfyLiveProgress {
-                            progress: base_p,
-                            step: None,
-                            total_steps: None,
-                            stage: label.to_string(),
-                            current_node: Some(nid.clone()),
-                            error: None,
-                            updated_at: Instant::now(),
-                        });
-                        entry.current_node = Some(nid.clone());
-                        if max_u > 1.0 && nid == "51" {
-                            let cur_s = val_u.round().max(0.0) as u32;
-                            let max_s = max_u.round().max(1.0) as u32;
-                            let frac = (val_u as f32 / max_u as f32).clamp(0.0, 1.0);
-                            entry.progress = 0.87 + frac * 0.11;
-                            entry.step = Some(cur_s);
-                            entry.total_steps = Some(max_s);
-                            entry.stage = format!("VOSR2 高清修复 {}/{} 块", cur_s, max_s);
-                        } else if max_u > 1.0 && (nid == "26" || nid == "46") {
-                            let cur_s = val_u.round().max(0.0) as u32;
-                            let max_s = max_u.round().max(1.0) as u32;
-                            let frac = (val_u as f32 / max_u as f32).clamp(0.0, 1.0);
-                            entry.progress = 0.32 + frac * 0.48;
-                            entry.step = Some(cur_s);
-                            entry.total_steps = Some(max_s);
-                            entry.stage = format!("采样推理 {}/{} 步", cur_s, max_s);
-                        } else {
-                            entry.progress = entry.progress.max(base_p);
-                            entry.stage = label.to_string();
+            "progress" => {
+                let val_u = data.get("value").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                let max_u = data.get("max").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                let node_opt = data
+                    .get("node")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                if max_u > 0 {
+                    let frac = (val_u as f32 / max_u as f32).clamp(0.0, 1.0);
+                    let entry = map.entry(pid).or_insert_with(|| ComfyLiveProgress {
+                        progress: 0.32,
+                        step: Some(val_u),
+                        total_steps: Some(max_u),
+                        stage: format!("采样推理 {}/{} 步", val_u, max_u),
+                        current_node: node_opt.clone(),
+                        error: None,
+                        finished: false,
+                        node_started_at: None,
+                        node_first_progress_at: None,
+                        node_last_progress_at: None,
+                        node_durations_ms: Vec::with_capacity(16),
+                        updated_at: now,
+                    });
+                    let eff_node: String = node_opt
+                        .clone()
+                        .or_else(|| entry.current_node.clone())
+                        .unwrap_or_default();
+                    if eff_node == "51" {
+                        record_node_progress_tick(entry, "51", val_u, now);
+                        entry.progress = 0.87 + frac * 0.11;
+                        entry.step = Some(val_u);
+                        entry.total_steps = Some(max_u);
+                        entry.stage = format!("VOSR2 高清修复 {}/{} 块", val_u, max_u);
+                    } else {
+                        if !eff_node.is_empty() {
+                            record_node_progress_tick(entry, &eff_node, val_u, now);
                         }
-                        entry.updated_at = Instant::now();
-                        break;
+                        entry.progress = 0.32 + frac * 0.48;
+                        entry.step = Some(val_u);
+                        entry.total_steps = Some(max_u);
+                        entry.stage = format!("采样推理 {}/{} 步", val_u, max_u);
+                    }
+                    entry.updated_at = now;
+                    should_notify = true;
+                }
+            }
+            "progress_state" => {
+                if let Some(nodes) = data.get("nodes").and_then(|v| v.as_object()) {
+                    for (nid, nobj) in nodes {
+                        let st = nobj.get("state").and_then(|v| v.as_str()).unwrap_or("");
+                        if st == "running" {
+                            let val_u = nobj.get("value").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                            let max_u = nobj.get("max").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                            let (label, base_p) = describe_comfy_node(nid);
+                            let entry = map.entry(pid.clone()).or_insert_with(|| ComfyLiveProgress {
+                                progress: base_p,
+                                step: None,
+                                total_steps: None,
+                                stage: label.to_string(),
+                                current_node: Some(nid.clone()),
+                                error: None,
+                                finished: false,
+                                node_started_at: None,
+                                node_first_progress_at: None,
+                                node_last_progress_at: None,
+                                node_durations_ms: Vec::with_capacity(16),
+                                updated_at: now,
+                            });
+                            if entry.current_node.as_deref() != Some(nid.as_str()) {
+                                finish_active_node_timer(entry, now);
+                                entry.node_started_at = Some((nid.clone(), now));
+                            }
+                            entry.current_node = Some(nid.clone());
+                            if max_u > 1.0 && nid == "51" {
+                                let cur_s = val_u.round().max(0.0) as u32;
+                                let max_s = max_u.round().max(1.0) as u32;
+                                record_node_progress_tick(entry, nid, cur_s, now);
+                                let frac = (val_u as f32 / max_u as f32).clamp(0.0, 1.0);
+                                entry.progress = 0.87 + frac * 0.11;
+                                entry.step = Some(cur_s);
+                                entry.total_steps = Some(max_s);
+                                entry.stage = format!("VOSR2 高清修复 {}/{} 块", cur_s, max_s);
+                            } else if max_u > 1.0 && (nid == "26" || nid == "46") {
+                                let cur_s = val_u.round().max(0.0) as u32;
+                                let max_s = max_u.round().max(1.0) as u32;
+                                record_node_progress_tick(entry, nid, cur_s, now);
+                                let frac = (val_u as f32 / max_u as f32).clamp(0.0, 1.0);
+                                entry.progress = 0.32 + frac * 0.48;
+                                entry.step = Some(cur_s);
+                                entry.total_steps = Some(max_s);
+                                entry.stage = format!("采样推理 {}/{} 步", cur_s, max_s);
+                            } else {
+                                entry.progress = entry.progress.max(base_p);
+                                entry.stage = label.to_string();
+                            }
+                            entry.updated_at = now;
+                            should_notify = true;
+                            break;
+                        }
                     }
                 }
             }
+            "execution_error" => {
+                let node_type = data
+                    .get("node_type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Node");
+                let exc = data
+                    .get("exception_message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("ComfyUI 执行异常");
+                let msg = format!("ComfyUI {} 报错: {}", node_type, exc.trim());
+                let entry = map.entry(pid).or_insert_with(|| ComfyLiveProgress {
+                    progress: 0.0,
+                    step: None,
+                    total_steps: None,
+                    stage: "执行报错".to_string(),
+                    current_node: None,
+                    error: Some(msg.clone()),
+                    finished: true,
+                    node_started_at: None,
+                    node_first_progress_at: None,
+                    node_last_progress_at: None,
+                    node_durations_ms: Vec::with_capacity(16),
+                    updated_at: now,
+                });
+                finish_active_node_timer(entry, now);
+                entry.error = Some(msg);
+                entry.finished = true;
+                entry.updated_at = now;
+                *active_prompt_id = None;
+                should_notify = true;
+            }
+            _ => {}
         }
-        "execution_error" => {
-            let node_type = data
-                .get("node_type")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Node");
-            let exc = data
-                .get("exception_message")
-                .and_then(|v| v.as_str())
-                .unwrap_or("ComfyUI 执行异常");
-            let msg = format!("ComfyUI {} 报错: {}", node_type, exc.trim());
-            let entry = map.entry(pid).or_insert_with(|| ComfyLiveProgress {
-                progress: 0.0,
-                step: None,
-                total_steps: None,
-                stage: "执行报错".to_string(),
-                current_node: None,
-                error: Some(msg.clone()),
-                updated_at: Instant::now(),
-            });
-            entry.error = Some(msg);
-            entry.updated_at = Instant::now();
-            *active_prompt_id = None;
-        }
-        _ => {}
+    }
+
+    if should_notify {
+        ws_notify.notify_waiters();
     }
 }
 
 async fn run_comfy_ws_progress_loop(
     base_url: String,
     live_map: Arc<RwLock<HashMap<String, ComfyLiveProgress>>>,
+    ws_notify: Arc<Notify>,
 ) {
     let Some((addr, ws_path)) = parse_comfy_ws_target(&base_url) else {
         return;
     };
 
     loop {
-        if let Err(_) = run_single_ws_session(&addr, &ws_path, &live_map).await {
+        if let Err(_) = run_single_ws_session(&addr, &ws_path, &live_map, &ws_notify).await {
             // ComfyUI not running or restarted; retry gently
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -2311,6 +2590,7 @@ async fn run_single_ws_session(
     addr: &str,
     ws_path: &str,
     live_map: &Arc<RwLock<HashMap<String, ComfyLiveProgress>>>,
+    ws_notify: &Arc<Notify>,
 ) -> Result<(), String> {
     let mut stream = tokio::time::timeout(Duration::from_secs(4), TcpStream::connect(addr))
         .await
@@ -2406,7 +2686,7 @@ async fn run_single_ws_session(
                 // Text frame
                 if fin {
                     if let Ok(s) = std::str::from_utf8(&payload) {
-                        handle_comfy_ws_event(s, &mut active_prompt_id, live_map);
+                        handle_comfy_ws_event(s, &mut active_prompt_id, live_map, ws_notify);
                     }
                     text_acc.clear();
                     acc_is_text = false;
@@ -2422,7 +2702,7 @@ async fn run_single_ws_session(
                     text_acc.extend_from_slice(&payload);
                     if fin {
                         if let Ok(s) = std::str::from_utf8(&text_acc) {
-                            handle_comfy_ws_event(s, &mut active_prompt_id, live_map);
+                            handle_comfy_ws_event(s, &mut active_prompt_id, live_map, ws_notify);
                         }
                         text_acc.clear();
                         acc_is_text = false;

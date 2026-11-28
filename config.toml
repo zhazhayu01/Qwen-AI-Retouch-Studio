@@ -15,17 +15,25 @@ clip_name = "qwen3vl_8b_int8_convrot.safetensors"
 vae_name = "qwen_image_2.1_vae_bf16.safetensors"
 vae_fallback_name = "qwen_image_vae_fixed.safetensors"
 sam3_ckpt = "sam3.1_multiplex_fp16.safetensors"
+# ==================== 硬件显存自适应调优参数（换显卡/移植环境只需改这里 + comfy_nodes/vosr2_perf.json）====================
+# 16GB 推荐 (RTX 4060 Ti / 4080): cache_dtype="default", max_infer_mp=0.95, vosr2_vae_tile_size=512,  vosr2_max_side=3072, vosr2_max_mp=4.8
+# 24GB 推荐 (RTX 3090 / 4090)   : cache_dtype="default", max_infer_mp=2.00, vosr2_vae_tile_size=1024, vosr2_max_side=4096, vosr2_max_mp=9.0
+# 32GB+推荐 (RTX 5090 / A6000)  : cache_dtype="default", max_infer_mp=3.20, vosr2_vae_tile_size=1536, vosr2_max_side=4096, vosr2_max_mp=12.0
 cache_device = "auto" # "auto" | "gpu" | "cpu" | "off"
-encoder_mode = "auto" # "auto" (detects TextEncodeQwenImage21GH for 40% faster CFG=1) | "goohai" | "native"
-# VOSR 2.0 one-step HD restoration (automatically engages when crop > max_infer_size)
+cache_dtype = "default" # "default" (无损最快，0.95MP下仅1.4GB) | "int8" | "int4"
+max_infer_mp = 0.95 # 16GB显存100%驻留甜点(百万像素，如1056x896；超过1.1MP易触发DynamicVRAM每步PCIe流式换入导致掉速8倍)
+encoder_mode = "auto" # "auto" (优先 TextEncodeQwenImage21Fast 单路编码) | "goohai" | "native"
+# VOSR 2.0 one-step HD restoration (automatically engages when crop > infer * vosr2_trigger_ratio)
 vosr2_model = "VOSR2"
-vosr2_dtype = "bf16" # "bf16" | "fp16" | "default" (bf16 halves VRAM on RTX 4060 Ti 16GB)
-vosr2_color_alignment = "wavelet" # "wavelet" (zero color shift) | "adain" | "none"
-vosr2_tile_size = 512
+vosr2_dtype = "fp16" # "fp16" (匹配 --fast fp16_accumulation 更快) | "bf16" | "default"
+vosr2_color_alignment = "wavelet" # "wavelet" (单图已走GPU~30ms，零色偏) | "adain" | "none"
+vosr2_tile_size = 512 # DiT 原生训练分辨率，保持 512 保证最高画质
 vosr2_tile_overlap = 64
-vosr2_vae_tile_size = 1024
-vosr2_vae_tile_overlap = 128
-vosr2_max_side = 4096
+vosr2_vae_tile_size = 512 # 基准值，实际运行按 vosr2_perf.json 随空闲显存动态升降(384/512/768)
+vosr2_vae_tile_overlap = 64
+vosr2_max_side = 3072
+vosr2_max_mp = 4.8 # VOSR2 自适应最大面积预算(百万像素，约<=24块，兼顾2x超清细节与16GB显存速度；0=仅限长边)
+vosr2_trigger_ratio = 1.30 # 放大倍率 > 该阈值才触发 VOSR2（1.0~1.30x 走 SIMD Lanczos3 + 噪点匹配）
 
 [sd_server]
 base_url = "http://127.0.0.1:8080"

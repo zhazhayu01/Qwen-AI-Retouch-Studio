@@ -26,8 +26,8 @@ use uuid::Uuid;
 use crate::image_ops::{
     build_proxy_jpeg, build_proxy_png, composite_flatten_bg, composite_fullframe_edit,
     composite_generated_result, compute_vosr2_target, export_with_metadata, extract_metadata,
-    prepare_fullframe_input, prepare_inference_input, prepare_reference_image, proxy_dimensions,
-    PrepareParams,
+    fast_resize_gray, fast_resize_rgba, prepare_fullframe_input, prepare_inference_input,
+    prepare_reference_image, proxy_dimensions, PrepareParams,
 };
 use crate::sd_client::{
     GuidanceParams, HdRestoreSpec, ImgGenRequest, LoraSpec, SampleParams, SdJobState,
@@ -238,7 +238,7 @@ async fn api_upload(
         master_image,
         icc,
         exif,
-        original_proxy_jpeg,
+        Some(original_proxy_jpeg),
         state.config.server.undo_budget_mb,
         max_undo_steps,
     );
@@ -335,7 +335,7 @@ async fn api_upload_raw(
         ));
     }
 
-    let (master_image, original_proxy_jpeg) = tokio::task::spawn_blocking(move || {
+    let master_image = tokio::task::spawn_blocking(move || {
         let rgba_buf = if comps == 4 {
             raw_vec
         } else {
@@ -348,10 +348,8 @@ async fn api_upload_raw(
             }
             out
         };
-        let master = image::RgbaImage::from_raw(w, h, rgba_buf)
-            .ok_or_else(|| "构造 RGBA 图像失败".to_string())?;
-        let orig_proxy = build_proxy_jpeg(&master, None)?;
-        Ok::<_, String>((master, orig_proxy))
+        image::RgbaImage::from_raw(w, h, rgba_buf)
+            .ok_or_else(|| "构造 RGBA 图像失败".to_string())
     })
     .await
     .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("原始像素入库线程异常: {}", e)))?
@@ -365,11 +363,12 @@ async fn api_upload_raw(
         .unwrap_or(50);
 
     let session_id = Uuid::new_v4().to_string();
+    // Skip eager JPEG proxy encoding on PS raw upload (generated lazily only if /api/original is ever requested)
     let session = SessionState::new(
         master_image,
         None,
         None,
-        original_proxy_jpeg,
+        None,
         state.config.server.undo_budget_mb,
         max_undo_steps,
     );
@@ -778,6 +777,7 @@ pub(crate) async fn submit_erase_job(
         .unwrap_or(defaults.color_restore_strength)
         .clamp(0.0, 1.0);
     let max_infer_size = req.max_infer_size.unwrap_or(defaults.max_infer_size);
+    let max_infer_mp = state.config.comfyui.max_infer_mp;
 
     let started_at = Instant::now();
 
@@ -809,7 +809,12 @@ pub(crate) async fn submit_erase_job(
             let guard = session_arc
                 .lock()
                 .map_err(|_| "会话状态锁异常".to_string())?;
-            prepare_fullframe_input(&guard.master_image, max_infer_size, custom_fg_bytes.as_deref())
+            prepare_fullframe_input(
+                &guard.master_image,
+                max_infer_size,
+                max_infer_mp,
+                custom_fg_bytes.as_deref(),
+            )
         })
         .await
         .map_err(|e| format!("预处理线程异常: {}", e))??
@@ -831,6 +836,7 @@ pub(crate) async fn submit_erase_job(
             mask_render_mode: mask_render_mode.clone(),
             min_crop_size: req.min_crop_size.unwrap_or(defaults.min_crop_size),
             max_infer_size,
+            max_infer_mp,
             context_multiplier: req.context_multiplier.unwrap_or(defaults.context_multiplier),
             fill_mask_holes,
             pre_cropped: req.pre_cropped.unwrap_or(false),
@@ -874,16 +880,16 @@ pub(crate) async fn submit_erase_job(
         None
     };
 
-    let extra_ref_uri: Option<String> = if let Some(raw_ref) = extra_ref_raw {
-        let uri = tokio::task::spawn_blocking(move || prepare_reference_image(&raw_ref))
+    let extra_ref_png: Option<Vec<u8>> = if let Some(raw_ref) = extra_ref_raw {
+        let png = tokio::task::spawn_blocking(move || prepare_reference_image(&raw_ref))
             .await
             .map_err(|e| format!("参考图处理线程异常: {}", e))??;
-        Some(uri)
+        Some(png)
     } else {
         None
     };
 
-    let has_ref2 = extra_ref_uri.is_some();
+    let has_ref2 = extra_ref_png.is_some();
 
     // Build prompt according to task_type, mask_render_mode, and optional 2nd reference photo
     let mut prompt = if is_harmonize {
@@ -1100,10 +1106,20 @@ pub(crate) async fn submit_erase_job(
             (defaults.fast_steps, defaults.fast_cfg, loras, sigmas, None, None)
         };
 
-    let mut ref_images = vec![prepared.ref_image_data_uri];
-    if let Some(ref2) = extra_ref_uri {
-        ref_images.push(ref2);
+    let mut ref_images_png = vec![prepared.ref_image_png];
+    if let Some(ref2) = extra_ref_png {
+        ref_images_png.push(ref2);
     }
+    let backend = state.get_backend();
+    // Only encode Base64 data URIs when talking to legacy sd-server; ComfyUI uploads raw PNG bytes directly!
+    let ref_images = if backend.name() == "sd_server" {
+        ref_images_png
+            .iter()
+            .map(|b| format!("data:image/png;base64,{}", BASE64.encode(b)))
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     let has_custom_fg_mask = prepared.padded_fg_mask_png.is_some();
     // Need ComfyUI fg_mask pipeline when:
@@ -1144,6 +1160,8 @@ pub(crate) async fn submit_erase_job(
                 prepared.infer_w,
                 prepared.infer_h,
                 state.config.comfyui.vosr2_max_side,
+                state.config.comfyui.vosr2_max_mp,
+                state.config.comfyui.vosr2_trigger_ratio,
             ) {
                 if state.get_backend().has_vosr2().await {
                     (
@@ -1201,6 +1219,7 @@ pub(crate) async fn submit_erase_job(
         txt_cfg
     );
 
+    let prep_ms = started_at.elapsed().as_millis() as u64;
     let sd_req = ImgGenRequest {
         prompt,
         negative_prompt: String::new(),
@@ -1208,6 +1227,7 @@ pub(crate) async fn submit_erase_job(
         height: prepared.padded_h,
         seed: -1,
         ref_images,
+        ref_images_png,
         sample_params: SampleParams {
             sample_method: "euler".to_string(),
             sample_steps: steps,
@@ -1218,7 +1238,7 @@ pub(crate) async fn submit_erase_job(
         use_turbo_unet,
         fallback_distill_lora,
         fallback_6step_sigmas,
-        clean_image_data_uri: prepared.clean_image_data_uri,
+        clean_image_png: prepared.clean_image_png,
         noise_mask_png: prepared.padded_noise_mask_png,
         request_fg_mask,
         cutout_before_edit,
@@ -1228,7 +1248,9 @@ pub(crate) async fn submit_erase_job(
         hd_restore: hd_restore_spec,
     };
 
-    let job_id = state.get_backend().submit_img_gen(&sd_req).await?;
+    let t_submit = Instant::now();
+    let job_id = backend.submit_img_gen(&sd_req).await?;
+    let upload_submit_ms = t_submit.elapsed().as_millis() as u64;
 
     let pending = PendingJob {
         session_id: req.session_id,
@@ -1258,6 +1280,8 @@ pub(crate) async fn submit_erase_job(
         hd_restored,
         hd_target_w,
         hd_target_h,
+        prep_ms,
+        upload_submit_ms,
         started_at,
     };
 
@@ -1275,8 +1299,8 @@ pub(crate) async fn submit_erase_job(
 pub(crate) async fn finalize_completed_job(
     state: &Arc<AppState>,
     job_id: &str,
-    image_base64: String,
-    fg_mask_base64: Option<String>,
+    gen_bytes: Vec<u8>,
+    raw_fg_mask_bytes: Option<Vec<u8>>,
 ) -> Result<JobTelemetry, String> {
     let pending = {
         let mut jobs = state
@@ -1299,15 +1323,8 @@ pub(crate) async fn finalize_completed_job(
         .get_session(&job.session_id)
         .ok_or_else(|| "关联会话已不存在".to_string())?;
 
-    let gen_bytes = BASE64
-        .decode(image_base64.trim())
-        .map_err(|e| format!("解码生成图 Base64 失败: {}", e))?;
-
     let fg_mask_bytes: Option<Vec<u8>> = if job.protect_foreground {
-        match fg_mask_base64 {
-            Some(b64) => BASE64.decode(b64.trim()).ok(),
-            None => None,
-        }
+        raw_fg_mask_bytes
     } else {
         None
     };
@@ -1325,7 +1342,11 @@ pub(crate) async fn finalize_completed_job(
     let is_native_1to1 = job.is_native_1to1;
     let scale_mode = job.scale_mode.clone();
     let started_at = job.started_at;
+    let prep_ms = job.prep_ms;
+    let upload_submit_ms = job.upload_submit_ms;
     let job_task_type = job.task_type.clone();
+    let comfy_nodes_timing = state.get_backend().take_node_timings(job_id);
+    let t_finalize_outer = Instant::now();
 
     let undo_count = tokio::task::spawn_blocking(move || {
         let t_finalize_start = Instant::now();
@@ -1352,24 +1373,9 @@ pub(crate) async fn finalize_completed_job(
         {
             let tw = job.hd_target_w;
             let th = job.hd_target_h;
-            guard.master_image = image::imageops::resize(
-                &guard.master_image,
-                tw,
-                th,
-                image::imageops::FilterType::Triangle,
-            );
-            eff_orig_crop = image::imageops::resize(
-                &eff_orig_crop,
-                tw,
-                th,
-                image::imageops::FilterType::Triangle,
-            );
-            eff_full_mask = image::imageops::resize(
-                &eff_full_mask,
-                tw,
-                th,
-                image::imageops::FilterType::Triangle,
-            );
+            guard.master_image = fast_resize_rgba(&guard.master_image, tw, th, false);
+            eff_orig_crop = fast_resize_rgba(&eff_orig_crop, tw, th, false);
+            eff_full_mask = fast_resize_gray(&eff_full_mask, tw, th);
             for p in eff_full_mask.pixels_mut() {
                 p[0] = if p[0] >= 127 { 255 } else { 0 };
             }
@@ -1455,12 +1461,24 @@ pub(crate) async fn finalize_completed_job(
     .await
     .map_err(|e| format!("回贴线程异常: {}", e))??;
 
+    let finalize_ms = t_finalize_outer.elapsed().as_millis() as u64;
+    let total_ms = started_at.elapsed().as_millis() as u64;
+    println!(
+        "[TIMING-BILL] prep={}ms submit={}ms | comfy: {} | finalize={}ms | total={}ms ({:.2}s)",
+        prep_ms,
+        upload_submit_ms,
+        comfy_nodes_timing.as_deref().unwrap_or("n/a"),
+        finalize_ms,
+        total_ms,
+        (total_ms as f64) / 1000.0
+    );
+
     let telemetry = JobTelemetry {
         crop_w,
         crop_h,
         is_native_1to1,
         scale_mode,
-        elapsed_ms: started_at.elapsed().as_millis() as u64,
+        elapsed_ms: total_ms,
         undo_count,
         task_type: Some(job_task_type),
     };
@@ -1527,11 +1545,11 @@ async fn api_job_status(
             })))
         }
         SdJobState::Completed {
-            image_base64,
-            fg_mask_base64,
+            image_bytes,
+            fg_mask_bytes,
         } => {
             let telemetry =
-                finalize_completed_job(&state, &job_id, image_base64, fg_mask_base64)
+                finalize_completed_job(&state, &job_id, image_bytes, fg_mask_bytes)
                     .await
                     .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -1694,12 +1712,7 @@ async fn api_export_raw(
         let resized_holder;
         let img = match (req_tw, req_th) {
             (Some(tw), Some(th)) if tw != bw || th != bh => {
-                resized_holder = image::imageops::resize(
-                    base_img,
-                    tw,
-                    th,
-                    image::imageops::FilterType::Lanczos3,
-                );
+                resized_holder = fast_resize_rgba(base_img, tw, th, true);
                 &resized_holder
             }
             _ => base_img,

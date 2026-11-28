@@ -1,0 +1,24 @@
+{
+  "_comment": "VOSR 2.0 显存自适应性能配置文件（热加载：修改后下一张图立即生效，无需重启 ComfyUI）",
+  "_presets_guide": {
+    "16GB_RTX4060Ti_default": "vae_tile_high=768, vae_tile_mid=512, vae_tile_low=384, dino_max_batch=4, dit_max_batch=2, reclaim_before_decode_gb=4.0, unload_dit_before_decode=true, unload_after_run=true",
+    "24GB_RTX3090_4090": "vae_tile_high=1024, vae_tile_mid=768, vae_tile_low=512, dino_max_batch=8, dit_max_batch=4, reclaim_before_decode_gb=5.0, unload_dit_before_decode=false, unload_after_run=false",
+    "32GB_RTX5090_plus": "vae_tile_high=1536, vae_tile_mid=1024, vae_tile_low=768, dino_max_batch=8, dit_max_batch=6, reclaim_before_decode_gb=4.0, unload_dit_before_decode=false, unload_after_run=false"
+  },
+  "adaptive_vram": true,
+  "vae_free_gb_high": 9.5,
+  "vae_free_gb_mid": 5.0,
+  "vae_tile_high": 768,
+  "vae_tile_mid": 512,
+  "vae_tile_low": 384,
+  "dino_max_batch": 4,
+  "dino_batch_free_gb_high": 4.0,
+  "dino_batch_free_gb_mid": 2.5,
+  "dino_offload_cpu_above_tiles": 16,
+  "dit_max_batch": 2,
+  "dit_batch_free_gb": 5.5,
+  "reclaim_before_decode_gb": 4.0,
+  "unload_dit_before_decode": true,
+  "unload_after_run": true,
+  "gpu_color_align_single_image": true
+}

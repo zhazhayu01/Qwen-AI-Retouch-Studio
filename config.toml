@@ -1,0 +1,75 @@
+[server]
+host = "0.0.0.0"
+port = 3000
+undo_budget_mb = 4096
+
+[backend]
+engine = "comfyui" # "comfyui" | "sd_server"
+
+[comfyui]
+base_url = "http://127.0.0.1:8188"
+timeout_secs = 300
+unet_name = "qwen_image_2.1_int8_convrot.safetensors"
+turbo_unet_name = "qwen_image_2.1_turbo_int8_convrot.safetensors"
+clip_name = "qwen3vl_8b_int8_convrot.safetensors"
+vae_name = "qwen_image_2.1_vae_bf16.safetensors"
+vae_fallback_name = "qwen_image_vae_fixed.safetensors"
+sam3_ckpt = "sam3.1_multiplex_fp16.safetensors"
+cache_device = "auto" # "auto" | "gpu" | "cpu" | "off"
+encoder_mode = "auto" # "auto" (detects TextEncodeQwenImage21GH for 40% faster CFG=1) | "goohai" | "native"
+# VOSR 2.0 one-step HD restoration (automatically engages when crop > max_infer_size)
+vosr2_model = "VOSR2"
+vosr2_dtype = "bf16" # "bf16" | "fp16" | "default" (bf16 halves VRAM on RTX 4060 Ti 16GB)
+vosr2_color_alignment = "wavelet" # "wavelet" (zero color shift) | "adain" | "none"
+vosr2_tile_size = 512
+vosr2_tile_overlap = 64
+vosr2_vae_tile_size = 1024
+vosr2_vae_tile_overlap = 128
+vosr2_max_side = 4096
+
+[sd_server]
+base_url = "http://127.0.0.1:8080"
+timeout_secs = 300
+
+[loras]
+distill_lora = "P-Q-Image-2.1.safetensors"
+remove_fast_lora = "P-Q-Image-2.1-Remove-Object-6step.safetensors"
+remove_base_lora = "P-Q-Image-2.1-Remove-Object-Base.safetensors"
+# GooHAI Qwen-Image-2.1 LoRAs (https://huggingface.co/GooHAI/Qwen-image-2.1_loras)
+goohai_remove_lora = "Qwen2.1_万物移除Remove_GH.safetensors"
+goohai_consistency_lora = "Qwen2.1 一致性无偏移_GH_V1.0.safetensors"
+
+[defaults]
+erase_engine = "goohai" # "goohai" (40%半透明绿幕 + 万物移除 + Turbo 9步) | "pruna" (红线外轮廓)
+mask_render_mode = "green_fill" # "green_fill" | "red_outline" | "none"
+fast_steps = 9
+precision_steps = 24
+fast_cfg = 1.0
+precision_cfg = 1.0 # Qwen-Image-2.1 基准为 CFG=1.0（BasicGuider）
+fast_erase_weight = 1.0
+precision_erase_weight = 1.0
+enable_consistency_lora = true # 仅用于局部编辑/背景展平，孤海纯擦除自动解耦不叠加
+consistency_weight_fast = 0.48
+consistency_weight_precision = 0.48
+enable_noise_mask = false # 孤海 Turbo 工作流默认关闭，避免流匹配接缝发糊
+noise_mask_expand_px = 30
+noise_mask_feather_px = 10
+color_restore_strength = 1.0
+enable_hd_restore = true # 大选区/整图超限缩放时自动触发 VOSR 2.0 高清修复（1:1 选区自动跳过）
+min_crop_size = 0 # 0 = 始终按遮罩紧凑裁剪（[768, max_infer_size] 动态范围直出）
+max_infer_size = 2560
+context_multiplier = 1.4
+dilate_px = 0
+stroke_w = 4
+feather_px = 5 # 遮罩羽化百分比（5 = 5%，同孤海 GH_CropRestore）
+# Official Qwen-Image-2.1-Turbo 9-step ManualSigmas (exact match to GooHAI Turbo workflow)
+turbo_custom_sigmas = [1.0, 0.978453, 0.954180, 0.926626, 0.895080, 0.845148, 0.704534, 0.414568, 0.150000, 0.0]
+# Fallback PrunaAI P-Q-Image-2.1 6-step sigma schedule (used if Turbo UNET is not installed)
+fast_custom_sigmas = [1.0, 0.961054, 0.918949, 0.769302, 0.545554, 0.222292, 0.0]
+
+[segmentation]
+enabled = true
+sam3_threshold = 0.40
+sam3_refine_iterations = 3
+max_cached_docs = 5
+work_max_side = 2048

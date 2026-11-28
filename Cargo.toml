@@ -1,0 +1,29 @@
+[package]
+name = "portrait-erase"
+version = "1.0.0"
+edition = "2021"
+description = "Local high-fidelity AI portrait & commercial studio retouching server (Qwen-Image-2.1 + SAM 3.1 + ViTMatte + VOSR 2.0) with Photoshop UXP Lite plugin and Web workstation"
+
+[dependencies]
+axum = { version = "0.7", features = ["multipart"] }
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", features = ["json", "multipart"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "tiff"] }
+imageproc = "0.25"
+rust-embed = "8"
+img-parts = "0.3"
+bytes = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+uuid = { version = "1", features = ["v4", "serde"] }
+rand = "0.8"
+base64 = "0.22"
+tower-http = { version = "0.5", features = ["cors"] }
+fast_image_resize = "5"
+rayon = "1.10"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

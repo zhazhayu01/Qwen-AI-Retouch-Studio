@@ -1,0 +1,72 @@
+{
+  "id": "com.comfyps.retouch.lite",
+  "name": "Qwen AI 精修 (精简版)",
+  "version": "1.3.0",
+  "main": "index.html",
+  "manifestVersion": 5,
+  "host": {
+    "app": "PS",
+    "minVersion": "24.5.0"
+  },
+  "icons": [
+    {
+      "width": 48,
+      "height": 48,
+      "path": "icons/plugin_48.png",
+      "scale": [1, 2],
+      "theme": ["all"],
+      "species": ["pluginList"]
+    }
+  ],
+  "entrypoints": [
+    {
+      "type": "panel",
+      "id": "comfyps.retouch.lite.panel",
+      "label": {
+        "default": "Qwen AI 精修",
+        "en": "Qwen AI Retouch"
+      },
+      "minimumSize": {
+        "width": 280,
+        "height": 560
+      },
+      "maximumSize": {
+        "width": 520,
+        "height": 1400
+      },
+      "preferredDockedSize": {
+        "width": 300,
+        "height": 800
+      },
+      "preferredFloatingSize": {
+        "width": 308,
+        "height": 800
+      },
+      "icons": [
+        {
+          "width": 23,
+          "height": 23,
+          "path": "icons/panel_dark.png",
+          "scale": [1, 2],
+          "theme": ["darkest", "dark", "medium"],
+          "species": ["generic"]
+        },
+        {
+          "width": 23,
+          "height": 23,
+          "path": "icons/panel_light.png",
+          "scale": [1, 2],
+          "theme": ["lightest", "light"],
+          "species": ["generic"]
+        }
+      ]
+    }
+  ],
+  "requiredPermissions": {
+    "network": {
+      "domains": "all"
+    },
+    "localFileSystem": "fullAccess",
+    "clipboard": "readAndWrite"
+  }
+}

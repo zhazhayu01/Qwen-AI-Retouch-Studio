@@ -1,0 +1,1136 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ComfyPS Studio — Photoshop UXP AI 精修工作台</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+  <!-- ====================================================================== -->
+  <!-- VIEW 1: ComfyPS 终版一体化工作台 (Unified Workbench)                     -->
+  <!-- ====================================================================== -->
+  <div id="view-workbench" class="app-view">
+
+    <!-- Top Studio Header -->
+    <header class="studio-header">
+      <div class="flex items-center gap-sm min-w-0">
+        <div class="flex items-center gap-sm shrink-0">
+          <div class="brand-mark"><span data-icon="auto_fix_high" data-size="16"></span></div>
+          <span class="t-headline-md c-surface">ComfyPS</span>
+        </div>
+
+        <div class="v-sep"></div>
+
+        <!-- Client Group Switcher -->
+        <div class="group-pill">
+          <span class="c-primary" data-icon="photo_library" data-size="14"></span>
+          <span id="group-title-label" class="t-label-sm c-surface truncate" style="max-width: 130px;">客片工作组</span>
+          <span id="group-counter" class="t-mono-sm c-outline">0 / 0</span>
+          <button type="button" id="prev-photo-btn" class="icon-mini-btn" title="上一张客片 (←)">
+            <span data-icon="chevron_left" data-size="16"></span>
+          </button>
+          <button type="button" id="next-photo-btn" class="icon-mini-btn" title="下一张客片 (→)">
+            <span data-icon="chevron_right" data-size="16"></span>
+          </button>
+        </div>
+
+        <button type="button" id="import-ps-doc-btn" class="btn-secondary">
+          <span class="c-primary" data-icon="download" data-size="14"></span>
+          <span>读取 PS</span>
+        </button>
+      </div>
+
+      <!-- Right Header Actions -->
+      <div class="flex items-center gap-sm shrink-0">
+        <button type="button" id="toggle-sample-drawer-btn" class="btn-secondary">
+          <span class="c-tertiary" data-icon="collections_bookmark" data-size="14"></span>
+          <span>样片库</span>
+        </button>
+
+        <button type="button" id="open-full-sample-pool-btn" class="btn-secondary" title="进入完整样片参考池">
+          <span class="c-primary" data-icon="open_in_new" data-size="14"></span>
+          <span>完整样片池</span>
+        </button>
+
+        <button type="button" id="toggle-queue-btn" class="btn-secondary">
+          <span id="header-queue-dot" class="dot outline"></span>
+          <span>队列</span>
+          <span id="header-queue-counts" class="t-mono-sm c-outline">0/0/0</span>
+        </button>
+
+        <div class="status-pill" id="rust-status-pill" title="Rust 中间层与 Qwen-Image 2.1 状态">
+          <span id="wb-status-dot" class="dot warning"></span>
+          <span id="wb-status-text" class="t-mono-sm c-surface">检测连接...</span>
+        </div>
+
+        <button type="button" id="compare-btn" class="btn-secondary" title="分屏对比 (\)">
+          <span data-icon="compare" data-size="14"></span>
+          <span>对比</span>
+        </button>
+
+        <button type="button" id="apply-ps-btn" class="btn-primary">
+          <span data-icon="layers" data-size="14"></span>
+          <span>写入 PS</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workbench Body -->
+    <div class="workbench-body">
+
+      <!-- Left Vertical Tool Rail -->
+      <aside class="tool-rail">
+        <div class="flex flex-col items-center gap-xs" role="toolbar" aria-label="选区与画笔工具栏">
+          <button type="button" data-tool="wand" data-tool-label="魔棒 · AI 点选扩充 (W)" class="tool-btn active" title="魔棒 · AI 点选扩充 (W)">
+            <span data-icon="wand_stars" data-size="18"></span>
+          </button>
+          <button type="button" data-tool="brush" data-tool-label="画笔增补选区 (B)" class="tool-btn" title="画笔增补选区 (B)">
+            <span data-icon="brush" data-size="18"></span>
+          </button>
+          <button type="button" data-tool="lasso" data-tool-label="套索选区 (L)" class="tool-btn" title="套索选区 (L)">
+            <span data-icon="lasso_select" data-size="18"></span>
+          </button>
+          <button type="button" data-tool="rect" data-tool-label="矩形框选 (M)" class="tool-btn" title="矩形框选 (M)">
+            <span data-icon="crop_square" data-size="18"></span>
+          </button>
+          <button type="button" data-tool="ellipse" data-tool-label="椭圆选区 (O)" class="tool-btn" title="椭圆选区 (O)">
+            <span data-icon="radio_button_unchecked" data-size="18"></span>
+          </button>
+
+          <div class="rail-divider"></div>
+
+          <button type="button" data-tool="pan" data-tool-label="抓手平移 (H)" class="tool-btn" title="抓手平移 (H)">
+            <span data-icon="pan_tool" data-size="18"></span>
+          </button>
+        </div>
+
+        <button type="button" id="rail-settings-btn" class="tool-btn" title="设置中心">
+          <span data-icon="settings" data-size="18"></span>
+        </button>
+      </aside>
+
+      <!-- Center Stage + AI Recommendation + Filmstrip -->
+      <main class="center-col">
+
+        <!-- Mounted Mask Source & Quick Flow Bar -->
+        <div class="mask-topbar">
+          <div class="flex items-center gap-sm min-w-0">
+            <span id="mounted-mask-badge" class="badge-pill shrink-0">
+              <span class="c-mask" data-icon="brush" data-size="14"></span>
+              <span id="mounted-mask-text">#1 涂抹选区</span>
+            </span>
+            <span id="canvas-file-name" class="t-mono-sm c-variant truncate" style="max-width: 220px;">未载入客片</span>
+            <span id="canvas-dim-badge" class="t-mono-sm c-outline"></span>
+          </div>
+
+          <div class="flex items-center gap-xs shrink-0">
+            <button type="button" id="undo-btn" class="btn-chip" title="撤销 (⌘Z)">
+              <span data-icon="undo" data-size="14"></span>
+              <span>撤销</span>
+            </button>
+            <button type="button" id="redo-btn" class="btn-chip" title="重做 (⇧⌘Z)">
+              <span data-icon="redo" data-size="14"></span>
+              <span>重做</span>
+            </button>
+            <button type="button" id="invert-mask-btn" class="btn-chip" title="反选遮罩">
+              <span data-icon="flip" data-size="14"></span>
+              <span>反选</span>
+            </button>
+            <button type="button" id="clear-mask-btn" class="btn-chip" title="清空遮罩">
+              <span data-icon="delete_sweep" data-size="14"></span>
+              <span>清空</span>
+            </button>
+            <button type="button" id="toggle-pip-btn" class="btn-chip bordered" style="border-color: var(--primary); color: var(--primary);" title="切换参考样片小窗">
+              <span data-icon="picture_in_picture_alt" data-size="14"></span>
+              <span>参考小窗</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Center Portrait Canvas Stage -->
+        <div id="canvas-stage-viewport" class="canvas-viewport">
+          <div id="canvas-stage-box" class="canvas-stage-box">
+            <!-- Empty State Prompt -->
+            <div id="empty-canvas-prompt" class="empty-canvas-prompt">
+              <div class="brand-mark" style="width: 48px; height: 48px; border-radius: 12px;">
+                <span data-icon="photo_library" data-size="24"></span>
+              </div>
+              <div class="t-headline-md c-surface">请读取 Photoshop 文档或导入客片文件夹</div>
+              <div class="t-body-md c-variant">支持一键读取当前 PS 文档与选区、批量导入客片组、RMBG 软通道抠图与 Qwen-Image 2.1 全流程精修</div>
+              <div class="flex items-center gap-sm" style="margin-top: 4px;">
+                <button type="button" id="empty-read-ps-btn" class="btn-primary lg">
+                  <span data-icon="download" data-size="16"></span>
+                  <span>读取 PS 当前文档</span>
+                </button>
+                <button type="button" id="empty-import-folder-btn" class="btn-secondary lg">
+                  <span data-icon="create_new_folder" data-size="16"></span>
+                  <span>导入客片文件</span>
+                </button>
+              </div>
+            </div>
+
+            <img id="main-canvas-img" class="hidden" alt="客片精修主画布">
+            <canvas id="mask-canvas" class="hidden" width="800" height="600"></canvas>
+
+            <!-- Split Comparison Overlay -->
+            <div id="compare-before-layer" class="compare-before-layer hidden" style="clip-path: inset(0 50% 0 0);">
+              <img id="compare-before-img" class="compare-before-img" alt="原图对比">
+              <span id="compare-before-badge" class="compare-badge left">原图</span>
+            </div>
+
+            <div id="compare-divider" class="compare-divider hidden" style="left: 50%;">
+              <div class="compare-divider-line"></div>
+              <div class="compare-divider-knob">
+                <span data-icon="compare_arrows" data-size="16"></span>
+              </div>
+            </div>
+
+            <div id="compare-mode-bar" class="compare-mode-bar hidden">
+              <button type="button" data-compare-mode="original" class="compare-mode-btn btn-chip active">原图 / 效果</button>
+              <button type="button" data-compare-mode="sample" class="compare-mode-btn btn-chip">样片 / 效果</button>
+            </div>
+
+            <span id="compare-after-badge" class="compare-badge right hidden">AI 效果</span>
+            <input id="compare-slider-input" type="range" min="5" max="95" value="50" class="compare-slider-input hidden" aria-label="对比分屏滑动位置">
+
+            <!-- Floating Reference Sample PiP -->
+            <div id="ref-pip-box" class="ref-pip-box hidden">
+              <img id="pip-ref-img" class="ref-pip-img" alt="参考样片小窗">
+              <div class="flex flex-col" style="padding-right: 4px;">
+                <div class="flex items-center gap-xs">
+                  <span id="pip-ref-stage" class="t-label-sm c-tertiary">本季新片参考</span>
+                  <span id="pip-match-score" class="score-tag">--%</span>
+                </div>
+                <span id="pip-ref-title" class="t-label-sm c-surface">未选参考样片</span>
+              </div>
+            </div>
+
+            <!-- Toast Notification -->
+            <div id="status-toast" class="toast-box hidden">
+              <span class="c-primary" data-icon="check_circle" data-size="15"></span>
+              <span id="status-toast-text" class="t-label-sm c-surface"></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- AI Smart Sample Recommendation Bar -->
+        <section class="ai-rec-bar" aria-label="AI 智能样片预测">
+          <div class="flex items-center gap-xs shrink-0">
+            <span class="c-primary" data-icon="auto_awesome" data-size="15"></span>
+            <span class="t-label-sm c-surface">AI 推荐</span>
+            <span id="ai-predict-reason" class="t-label-sm c-outline"></span>
+          </div>
+
+          <div id="smart-rec-list" class="flex items-center gap-xs"></div>
+
+          <button type="button" id="quick-apply-rec-btn" class="btn-primary shrink-0">
+            <span data-icon="palette" data-size="14"></span>
+            <span>一键追色</span>
+          </button>
+        </section>
+
+        <!-- Bottom Client Photo Group Grid + Compact Control Bar -->
+        <section id="filmstrip-section" class="filmstrip-section" aria-label="客片组队列">
+          <div id="filmstrip-grid-drawer" class="filmstrip-grid-drawer">
+            <div class="flex items-center justify-between gap-sm">
+              <div class="flex items-center gap-sm">
+                <span class="c-primary" data-icon="grid_view" data-size="14"></span>
+                <span id="filmstrip-grid-title" class="t-label-sm c-surface">客片网格选片 (0)</span>
+                <div class="flex items-center gap-xs">
+                  <button type="button" data-grid-filter="all" class="grid-filter-btn btn-chip active">全部</button>
+                  <button type="button" data-grid-filter="processing" class="grid-filter-btn btn-chip">处理中</button>
+                  <button type="button" data-grid-filter="queued" class="grid-filter-btn btn-chip">排队中</button>
+                  <button type="button" data-grid-filter="done" class="grid-filter-btn btn-chip">已完成</button>
+                  <button type="button" data-grid-filter="pending" class="grid-filter-btn btn-chip">待修</button>
+                </div>
+              </div>
+              <button type="button" id="close-filmstrip-grid-btn" class="btn-chip bordered">
+                <span data-icon="keyboard_arrow_down" data-size="14"></span>
+                <span>收起</span>
+              </button>
+            </div>
+            <div id="filmstrip-grid-list" class="filmstrip-grid-list"></div>
+          </div>
+
+          <div class="filmstrip-bottom-bar">
+            <div class="flex items-center gap-sm min-w-0">
+              <span class="c-primary shrink-0" data-icon="photo_library" data-size="15"></span>
+              <span id="collapsed-photo-name" class="t-mono-sm c-surface truncate" style="max-width: 180px;">未载入</span>
+              <span id="collapsed-photo-idx" class="t-mono-sm c-variant shrink-0">0 / 0</span>
+            </div>
+
+            <div class="flex items-center gap-xs">
+              <button type="button" id="bottom-prev-btn" class="btn-chip bordered" title="上一张 (←)">
+                <span data-icon="chevron_left" data-size="14"></span>
+                <span>上一张</span>
+              </button>
+              <button type="button" id="bottom-next-btn" class="btn-chip bordered" title="下一张 (→)">
+                <span>下一张</span>
+                <span data-icon="chevron_right" data-size="14"></span>
+              </button>
+            </div>
+
+            <div class="flex items-center gap-xs shrink-0">
+              <button type="button" id="mark-done-btn" class="btn-chip bordered" title="手动标为已完成 (K)">
+                <span data-icon="check_circle" data-size="14"></span>
+                <span>标为已完成</span>
+              </button>
+              <button type="button" id="import-folder-btn" class="btn-chip bordered" style="border-style: dashed;">
+                <span data-icon="create_new_folder" data-size="14"></span>
+                <span>导入</span>
+              </button>
+              <button type="button" id="toggle-grid-drawer-btn" class="btn-chip active" title="展开 / 收起客片网格 (G)">
+                <span data-icon="grid_view" data-size="14"></span>
+                <span id="grid-count-label">网格 (0)</span>
+              </button>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- Right Unified Inspector Panel -->
+      <aside class="right-inspector">
+        <div class="tabs-wrap">
+          <div role="tablist" class="tabs-grid" aria-label="AI 全流程板块">
+            <button role="tab" id="tab-remove" data-panel="panel-remove" aria-selected="true" class="module-tab active">移除</button>
+            <button role="tab" id="tab-edit" data-panel="panel-edit" aria-selected="false" class="module-tab">编辑</button>
+            <button role="tab" id="tab-color" data-panel="panel-color" aria-selected="false" class="module-tab">追色</button>
+          </div>
+        </div>
+
+        <div class="inspector-scroll">
+
+          <!-- SHARED MASK & SELECTION CONDITION (RMBG 3.0 Soft-Alpha Matting) -->
+          <section id="shared-mask-context" class="card-low" aria-label="选区与遮罩条件">
+            <div class="flex items-center justify-between gap-xs">
+              <span class="flex items-center gap-xs t-title-sm c-surface shrink-0">
+                <span class="c-mask" data-icon="person_search" data-size="15"></span>
+                <span>选区遮罩</span>
+              </span>
+              <div class="flex items-center gap-xs">
+                <span id="shared-mask-tag" class="t-mono-sm c-primary">#1 涂抹选区</span>
+                <div class="segmented-mini" role="group" aria-label="遮罩预览模式">
+                  <button type="button" data-preview-mode="red" class="mask-preview-btn btn-chip active" style="padding: 2px 5px;" title="红膜预览">
+                    <span data-icon="layers" data-size="13"></span>
+                  </button>
+                  <button type="button" data-preview-mode="alpha" class="mask-preview-btn btn-chip" style="padding: 2px 5px;" title="Alpha 通道预览">
+                    <span data-icon="contrast" data-size="13"></span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 4 Quick Selection Modes -->
+            <div class="grid-4">
+              <button type="button" data-mask-name="#2 人像主体" data-mask-mode="portrait" class="rmbg-quick-btn btn-chip bordered">主体</button>
+              <button type="button" data-mask-name="#3 背景环境" data-mask-mode="bg" class="rmbg-quick-btn btn-chip bordered">背景</button>
+              <button type="button" data-mask-name="#4 人物皮肤" data-mask-mode="skin" class="rmbg-quick-btn btn-chip bordered">皮肤</button>
+              <button type="button" data-mask-name="#1 涂抹选区" data-mask-mode="manual" class="rmbg-quick-btn btn-chip active">手涂</button>
+            </div>
+
+            <!-- Soft-Alpha Sliders -->
+            <div class="flex flex-col gap-xs">
+              <label class="flex flex-col gap-xs">
+                <div class="flex items-center justify-between">
+                  <span class="t-label-sm c-variant">边缘收扩</span>
+                  <span id="edge-expand-val" class="t-mono-sm c-surface">0 px</span>
+                </div>
+                <input id="edge-expand-slider" type="range" min="-20" max="20" value="0" step="1">
+              </label>
+
+              <label class="flex flex-col gap-xs">
+                <div class="flex items-center justify-between">
+                  <span class="t-label-sm c-variant">透明收紧</span>
+                  <span id="alpha-tighten-val" class="t-mono-sm c-surface">20 %</span>
+                </div>
+                <input id="alpha-tighten-slider" type="range" min="0" max="100" value="20" step="1">
+              </label>
+
+              <label class="flex flex-col gap-xs">
+                <div class="flex items-center justify-between">
+                  <span class="t-label-sm c-variant">边缘羽化</span>
+                  <span id="feather-val" class="t-mono-sm c-surface">5 px</span>
+                </div>
+                <input id="feather-slider" type="range" min="0" max="50" value="5" step="1">
+              </label>
+            </div>
+
+            <!-- Non-Destructive Brush Repair Row -->
+            <div class="flex items-center justify-between gap-sm" style="padding-top: 6px; border-top: 1px solid var(--outline-variant);">
+              <div class="flex items-center gap-xs shrink-0">
+                <button type="button" data-repair-mode="add" class="brush-repair-btn btn-chip active" style="padding: 3px 6px;">+ 增选</button>
+                <button type="button" data-repair-mode="erase" class="brush-repair-btn btn-chip bordered" style="padding: 3px 6px;" title="按住 ⌥ Option 临时擦除">- 擦除</button>
+              </div>
+              <label class="flex-1 min-w-0 flex items-center gap-xs" title="缩小 / 放大笔刷 ([ / ])">
+                <span class="t-label-sm c-variant shrink-0">画笔</span>
+                <input id="brush-size-slider" type="range" min="8" max="120" value="36" step="1" class="flex-1 min-w-0">
+                <span id="brush-size-val" class="t-mono-sm c-surface shrink-0">36 px</span>
+              </label>
+            </div>
+
+            <!-- Material Guidance Collapsible -->
+            <div class="flex flex-col gap-xs" style="padding-top: 6px; border-top: 1px solid var(--outline-variant);">
+              <button type="button" id="material-guide-toggle" aria-expanded="true" class="flex items-center justify-between t-label-sm c-variant">
+                <span>▾ 材质引导 (RMBG 3.0)</span>
+              </button>
+              <div id="material-guide-body" class="flex flex-col gap-xs">
+                <div class="grid-4">
+                  <button type="button" data-material="玻璃透明" class="material-chip btn-chip bordered" style="padding: 3px 2px; font-size: 11px;">玻璃透明</button>
+                  <button type="button" data-material="薄纱织物" class="material-chip btn-chip bordered" style="padding: 3px 2px; font-size: 11px;">薄纱织物</button>
+                  <button type="button" data-material="复杂镂空" class="material-chip btn-chip bordered" style="padding: 3px 2px; font-size: 11px;">复杂镂空</button>
+                  <button type="button" data-material="运动残影" class="material-chip btn-chip bordered" style="padding: 3px 2px; font-size: 11px;">运动残影</button>
+                </div>
+                <div class="flex items-center gap-xs">
+                  <input id="material-note-input" type="text" class="input-field flex-1 min-w-0" style="padding: 4px 8px; font-size: 12px;" placeholder="材质备注，如玻璃、蕾丝…">
+                  <button type="button" id="recalc-rmbg-btn" class="btn-chip bordered shrink-0">重算</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB 1: AI 移除 -->
+          <div id="panel-remove" class="flex flex-col gap-md">
+            <section class="flex flex-col gap-sm">
+              <div class="flex items-center justify-between">
+                <h2 class="t-title-sm c-surface">提示词预设</h2>
+                <span class="t-mono-sm c-outline">Qwen-Image 2.1</span>
+              </div>
+              <div id="remove-presets-list" class="flex flex-col gap-xs"></div>
+              <textarea id="remove-prompt-input" rows="3" class="textarea-field">移除遮罩内的路人与杂物，保持海岸木栈道透视与自然阳光阴影一致</textarea>
+            </section>
+
+            <!-- Immediate Job Progress Bar -->
+            <div id="immediate-progress-box" class="card-low hidden">
+              <div class="flex items-center justify-between">
+                <span id="immediate-progress-label" class="t-label-sm c-warning">推理中...</span>
+                <span id="immediate-progress-pct" class="t-mono-sm c-warning">0%</span>
+              </div>
+              <div class="progress-track">
+                <div id="immediate-progress-fill" class="progress-fill" style="width: 0%;"></div>
+              </div>
+              <div class="flex justify-end">
+                <button type="button" id="cancel-immediate-btn" class="t-label-sm c-error">取消生成</button>
+              </div>
+            </div>
+
+            <section class="flex flex-col gap-sm" style="padding-top: 8px; border-top: 1px solid var(--outline-variant);">
+              <button type="button" id="enqueue-remove-btn" class="btn-primary lg w-full">
+                <span data-icon="queue" data-size="16"></span>
+                <span>加入队列</span>
+              </button>
+              <button type="button" id="run-remove-now-btn" class="btn-secondary lg w-full">
+                <span data-icon="auto_fix_high" data-size="16"></span>
+                <span>立即移除</span>
+              </button>
+            </section>
+          </div>
+
+          <!-- TAB 2: AI 编辑 -->
+          <div id="panel-edit" class="hidden flex-col gap-md">
+            <section class="flex flex-col gap-sm">
+              <div class="flex items-center justify-between">
+                <h2 class="t-title-sm c-surface">局部重绘指令</h2>
+                <span class="t-mono-sm c-outline">Qwen-Image 2.1</span>
+              </div>
+              <textarea id="edit-prompt-input" rows="3" class="textarea-field">增强人物面部逆光轮廓光，保持真实皮肤毛孔质感</textarea>
+              <div id="edit-presets-list" class="grid-2"></div>
+            </section>
+            <section class="flex flex-col gap-sm" style="padding-top: 8px; border-top: 1px solid var(--outline-variant);">
+              <button type="button" id="enqueue-edit-btn" class="btn-primary lg w-full">
+                <span data-icon="queue" data-size="16"></span>
+                <span>加入局部重绘队列</span>
+              </button>
+              <button type="button" id="run-edit-now-btn" class="btn-secondary lg w-full">
+                <span data-icon="edit_square" data-size="16"></span>
+                <span>立即局部重绘</span>
+              </button>
+            </section>
+          </div>
+
+          <!-- TAB 3: AI 追色 -->
+          <div id="panel-color" class="hidden flex-col gap-md">
+            <section class="flex flex-col gap-sm">
+              <div class="flex items-center justify-between">
+                <h2 class="t-title-sm c-surface">样片参考池</h2>
+                <button type="button" id="open-sample-drawer-from-tab" class="flex items-center gap-xs t-label-sm c-primary">
+                  <span data-icon="collections_bookmark" data-size="14"></span>
+                  <span>样片库</span>
+                </button>
+              </div>
+              <div id="color-tab-sample-cards" class="grid-2"></div>
+            </section>
+
+            <!-- Color Match Algorithm (Compute Required Before Preview + Retry) -->
+            <section class="flex flex-col gap-xs" style="padding-top: 8px; border-top: 1px solid var(--outline-variant);">
+              <div class="flex items-center justify-between">
+                <h2 class="t-title-sm c-surface flex items-center gap-xs">
+                  <span class="c-primary" data-icon="tune" data-size="15"></span>
+                  <span>追色算法</span>
+                </h2>
+                <span id="color-algo-label" class="t-mono-sm c-primary">未计算</span>
+              </div>
+
+              <div id="algo-list" class="flex flex-col gap-xs">
+                <div data-algo="qwen" data-algo-name="Qwen 2.1" data-status="idle" class="algo-row">
+                  <div class="flex items-center gap-xs min-w-0">
+                    <span class="algo-dot dot outline"></span>
+                    <span class="t-label-sm c-surface">语义迁移</span>
+                    <span class="algo-status t-mono-sm c-outline">未计算</span>
+                  </div>
+                  <div class="flex items-center gap-xs shrink-0">
+                    <button type="button" class="algo-calc-btn btn-primary" style="padding: 3px 8px;">
+                      <span data-icon="play_arrow" data-size="12"></span>
+                      <span>计算</span>
+                    </button>
+                    <button type="button" class="algo-retry-btn btn-chip bordered hidden" style="padding: 3px 8px;">
+                      <span data-icon="refresh" data-size="12"></span>
+                      <span>重试</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div data-algo="lut3d" data-algo-name="3D LUT" data-status="idle" class="algo-row">
+                  <div class="flex items-center gap-xs min-w-0">
+                    <span class="algo-dot dot outline"></span>
+                    <span class="t-label-sm c-surface">3D LUT</span>
+                    <span class="algo-status t-mono-sm c-outline">未计算</span>
+                  </div>
+                  <div class="flex items-center gap-xs shrink-0">
+                    <button type="button" class="algo-calc-btn btn-primary" style="padding: 3px 8px;">
+                      <span data-icon="play_arrow" data-size="12"></span>
+                      <span>计算</span>
+                    </button>
+                    <button type="button" class="algo-retry-btn btn-chip bordered hidden" style="padding: 3px 8px;">
+                      <span data-icon="refresh" data-size="12"></span>
+                      <span>重试</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div data-algo="tone" data-algo-name="影调对齐" data-status="idle" class="algo-row">
+                  <div class="flex items-center gap-xs min-w-0">
+                    <span class="algo-dot dot outline"></span>
+                    <span class="t-label-sm c-surface">影调对齐</span>
+                    <span class="algo-status t-mono-sm c-outline">未计算</span>
+                  </div>
+                  <div class="flex items-center gap-xs shrink-0">
+                    <button type="button" class="algo-calc-btn btn-primary" style="padding: 3px 8px;">
+                      <span data-icon="play_arrow" data-size="12"></span>
+                      <span>计算</span>
+                    </button>
+                    <button type="button" class="algo-retry-btn btn-chip bordered hidden" style="padding: 3px 8px;">
+                      <span data-icon="refresh" data-size="12"></span>
+                      <span>重试</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- Color Match Live Sliders -->
+            <section class="flex flex-col gap-sm" style="padding-top: 8px; border-top: 1px solid var(--outline-variant);">
+              <label class="flex flex-col gap-xs">
+                <div class="flex items-center justify-between">
+                  <span class="t-label-sm c-variant">追色强度</span>
+                  <span id="color-strength-val" class="t-mono-sm c-surface">78%</span>
+                </div>
+                <input id="color-strength-slider" type="range" min="0" max="100" value="78" step="1">
+              </label>
+
+              <label class="flex flex-col gap-xs">
+                <div class="flex items-center justify-between">
+                  <span class="t-label-sm c-variant">肤色保护</span>
+                  <span id="skin-protect-val" class="t-mono-sm c-surface">85%</span>
+                </div>
+                <input id="skin-protect-slider" type="range" min="0" max="100" value="85" step="1">
+              </label>
+
+              <label class="flex flex-col gap-xs">
+                <div class="flex items-center justify-between">
+                  <span class="t-label-sm c-variant">光影反差保留</span>
+                  <span id="luma-preserve-val" class="t-mono-sm c-surface">60%</span>
+                </div>
+                <input id="luma-preserve-slider" type="range" min="0" max="100" value="60" step="1">
+              </label>
+            </section>
+
+            <!-- LUT Mapping & Group Color Grade -->
+            <section class="flex flex-col gap-sm" style="padding-top: 8px; border-top: 1px solid var(--outline-variant);">
+              <label class="flex items-center justify-between gap-sm" style="padding: 8px 10px; border-radius: var(--r-md); background: var(--surface-container-high); border: 1px solid var(--outline-variant); cursor: pointer;">
+                <span class="flex items-center gap-xs t-label-sm c-surface">
+                  <span class="c-primary" data-icon="layers" data-size="15"></span>
+                  <span>映射 PS 颜色查找图层</span>
+                </span>
+                <input id="lut-layer-toggle" type="checkbox" checked class="studio-check">
+              </label>
+
+              <button type="button" id="batch-color-group-btn" class="btn-primary lg w-full">
+                <span data-icon="auto_awesome_motion" data-size="16"></span>
+                <span id="batch-color-group-label">整组追色 (0)</span>
+              </button>
+
+              <button type="button" id="apply-lut-ps-btn" class="btn-secondary lg w-full">
+                <span data-icon="tune" data-size="16"></span>
+                <span>写入 LUT 图层</span>
+              </button>
+            </section>
+          </div>
+
+        </div>
+      </aside>
+
+      <!-- Slide-Over Queue Drawer -->
+      <aside id="queue-drawer" class="slide-drawer hidden" aria-label="Rust 异步任务队列">
+        <div class="drawer-header">
+          <div class="flex items-center gap-sm">
+            <span class="c-primary" data-icon="queue" data-size="18"></span>
+            <h2 class="t-headline-md c-surface">Rust 异步任务队列</h2>
+          </div>
+          <div class="flex items-center gap-xs">
+            <button type="button" id="clear-queue-btn" class="btn-chip bordered" style="font-size: 11px;">清理已完结</button>
+            <button type="button" id="close-queue-btn" class="icon-mini-btn" aria-label="收起队列">
+              <span data-icon="close" data-size="16"></span>
+            </button>
+          </div>
+        </div>
+        <div id="queue-drawer-list" class="drawer-body"></div>
+      </aside>
+
+      <!-- Slide-Over Sample Pool Quick Drawer -->
+      <aside id="sample-drawer" class="slide-drawer hidden" aria-label="样片库快捷管理">
+        <div class="drawer-header">
+          <div class="flex items-center gap-sm">
+            <span class="c-tertiary" data-icon="collections_bookmark" data-size="18"></span>
+            <h2 class="t-headline-md c-surface">样片库快捷管理</h2>
+          </div>
+          <div class="flex items-center gap-xs">
+            <button type="button" id="drawer-open-pool-btn" class="btn-chip bordered" style="color: var(--primary);">
+              <span data-icon="open_in_new" data-size="13"></span>
+              <span>完整参考池</span>
+            </button>
+            <button type="button" id="close-sample-btn" class="icon-mini-btn" aria-label="收起样片库">
+              <span data-icon="close" data-size="16"></span>
+            </button>
+          </div>
+        </div>
+
+        <div class="flex items-center justify-between gap-xs" style="padding: 8px 12px; border-bottom: 1px solid var(--outline-variant);">
+          <div class="flex items-center gap-xs">
+            <button type="button" data-filter="all" class="sample-filter-btn btn-chip active">全部</button>
+            <button type="button" data-filter="new" class="sample-filter-btn btn-chip">本季新片</button>
+            <button type="button" data-filter="regular" class="sample-filter-btn btn-chip">常规品</button>
+          </div>
+          <button type="button" id="drawer-upload-sample-btn" class="btn-chip bordered">
+            <span class="c-primary" data-icon="add_photo_alternate" data-size="14"></span>
+            <span>导入样片</span>
+          </button>
+        </div>
+
+        <div id="sample-drawer-list" class="drawer-body"></div>
+      </aside>
+
+    </div>
+  </div>
+
+  <!-- ====================================================================== -->
+  <!-- VIEW 2: ComfyPS 样片参考池 (Sample Pool Manager)                        -->
+  <!-- ====================================================================== -->
+  <div id="view-sample-pool" class="app-view hidden">
+    <header class="studio-header">
+      <div class="flex items-center gap-md">
+        <button type="button" id="pool-back-btn" class="btn-secondary">
+          <span data-icon="arrow_back" data-size="14"></span>
+          <span>返回工作台</span>
+        </button>
+
+        <div class="flex items-center gap-sm">
+          <div class="brand-mark"><span data-icon="auto_fix_high" data-size="16"></span></div>
+          <span class="t-headline-md c-surface">ComfyPS</span>
+          <span class="btn-chip" style="pointer-events: none;">样片参考池</span>
+        </div>
+
+        <div class="v-sep"></div>
+        <span class="t-label-sm c-outline">公司标准样片库 · 阶段新片与常规品管理</span>
+      </div>
+
+      <div class="flex items-center gap-sm">
+        <div class="status-pill">
+          <span class="dot success"></span>
+          <span class="t-mono-sm c-surface">Rust 引擎在线</span>
+          <span id="pool-total-sync-label" class="t-mono-sm c-outline">已同步 0 张样片</span>
+        </div>
+
+        <button type="button" id="sync-company-btn" class="btn-secondary">
+          <span data-icon="sync" data-size="14"></span>
+          <span>同步公司新片</span>
+        </button>
+
+        <button type="button" id="pool-upload-sample-btn" class="btn-primary">
+          <span data-icon="add_photo_alternate" data-size="14"></span>
+          <span>上传样片</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="pool-body">
+      <aside class="pool-left-nav">
+        <div class="flex flex-col gap-xs">
+          <span class="t-label-sm c-outline" style="padding: 0 8px;">公司官方样片库</span>
+          <button type="button" data-cat="all" class="cat-nav-btn active">
+            <span>全部可用样片</span>
+            <span id="cat-count-all" class="t-mono-sm">0</span>
+          </button>
+          <button type="button" data-cat="new" class="cat-nav-btn">
+            <span>阶段新片</span>
+            <span class="badge-new">NEW</span>
+          </button>
+          <button type="button" data-cat="regular" class="cat-nav-btn">
+            <span>常规主打品</span>
+            <span id="cat-count-regular" class="t-mono-sm c-outline">0</span>
+          </button>
+          <button type="button" data-cat="archive" class="cat-nav-btn">
+            <span>往期归档</span>
+            <span id="cat-count-archive" class="t-mono-sm c-outline">0</span>
+          </button>
+        </div>
+
+        <div class="h-sep"></div>
+
+        <div class="flex flex-col gap-xs">
+          <span class="t-label-sm c-outline" style="padding: 0 8px;">个人工作区</span>
+          <button type="button" data-cat="fav" class="cat-nav-btn">
+            <span>常用置顶收藏</span>
+            <span id="cat-count-fav" class="t-mono-sm c-outline">0</span>
+          </button>
+          <button type="button" data-cat="draft" class="cat-nav-btn">
+            <span>个人本地参考</span>
+            <span id="cat-count-draft" class="t-mono-sm c-outline">0</span>
+          </button>
+        </div>
+      </aside>
+
+      <main class="pool-main">
+        <div class="flex items-center justify-between gap-md">
+          <div class="flex-1 flex items-center gap-xs" style="max-width: 380px; position: relative;">
+            <span class="c-outline" data-icon="search" data-size="15" style="position: absolute; left: 10px;"></span>
+            <input type="text" id="sample-search" class="input-field" style="padding-left: 32px;" placeholder="搜索样片名称、色系标签或发布阶段...">
+          </div>
+
+          <div class="flex items-center gap-xs">
+            <span class="t-label-sm c-outline">场景：</span>
+            <button type="button" data-scene="" class="scene-filter-btn btn-chip active">全部</button>
+            <button type="button" data-scene="旅拍" class="scene-filter-btn btn-chip">海边旅拍</button>
+            <button type="button" data-scene="棚拍" class="scene-filter-btn btn-chip">棚拍人像</button>
+            <button type="button" data-scene="清新" class="scene-filter-btn btn-chip">室内清新</button>
+          </div>
+        </div>
+
+        <div id="pool-sample-grid" class="grid-2" style="gap: 12px;"></div>
+      </main>
+
+      <aside class="pool-detail-aside">
+        <div class="flex flex-col gap-md">
+          <div class="flex items-center justify-between gap-xs">
+            <h2 id="detail-title" class="t-headline-md c-surface truncate">选择一张样片</h2>
+            <span id="detail-stage" class="badge-new shrink-0">--</span>
+          </div>
+
+          <div class="flex flex-col gap-xs">
+            <span class="t-label-sm c-outline">日常对比参考（左：参考样片 / 右：当前客片）</span>
+            <div class="grid-2" style="padding: 6px; border-radius: var(--r-md); background: var(--surface-container-lowest); border: 1px solid var(--outline-variant);">
+              <div class="flex flex-col gap-xs">
+                <img id="detail-img" alt="参考样片" style="width: 100%; height: 140px; object-fit: cover; border-radius: var(--r-sm); background: var(--surface-container-low);">
+                <span class="t-label-sm c-primary" style="text-align: center;">样片基准</span>
+              </div>
+              <div class="flex flex-col gap-xs">
+                <img id="detail-client-img" alt="当前客片" style="width: 100%; height: 140px; object-fit: cover; border-radius: var(--r-sm); background: var(--surface-container-low);">
+                <span id="detail-client-name" class="t-label-sm c-variant truncate" style="text-align: center;">未载入客片</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="card-low" style="background: var(--surface-container-high);">
+            <span class="t-title-sm c-surface">调色师基准说明</span>
+            <p id="detail-note" class="t-body-md c-variant">点击左侧样片卡片查看详细色彩特征与调色基准。</p>
+          </div>
+
+          <div class="flex items-center gap-xs">
+            <button type="button" id="promote-btn" class="btn-chip bordered flex-1">转为常规品</button>
+            <button type="button" id="pin-fav-btn" class="btn-chip bordered flex-1">置顶常用</button>
+            <button type="button" id="delete-sample-btn" class="btn-chip bordered" style="color: var(--error);" title="删除样片">
+              <span data-icon="delete" data-size="14"></span>
+            </button>
+          </div>
+
+          <div id="pool-toast" class="card-low hidden" style="border-color: var(--primary); flex-direction: row; align-items: center;">
+            <span class="c-primary" data-icon="check_circle" data-size="15"></span>
+            <span id="pool-toast-text" class="t-label-sm c-surface"></span>
+          </div>
+        </div>
+
+        <div class="flex flex-col gap-sm" style="padding-top: 12px; border-top: 1px solid var(--outline-variant);">
+          <button type="button" id="set-color-ref-btn" class="btn-primary lg w-full">
+            <span data-icon="palette" data-size="16"></span>
+            <span>设为当前 AI 追色参考</span>
+          </button>
+          <button type="button" id="open-float-ref-btn" class="btn-secondary lg w-full">
+            <span data-icon="picture_in_picture_alt" data-size="16"></span>
+            <span>固定为悬浮对比参考窗</span>
+          </button>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- ====================================================================== -->
+  <!-- VIEW 3: ComfyPS 设置中心 (Settings Center)                              -->
+  <!-- ====================================================================== -->
+  <div id="view-settings" class="app-view hidden">
+    <header class="studio-header">
+      <div class="flex items-center gap-md">
+        <button type="button" id="settings-back-btn" class="btn-secondary">
+          <span data-icon="arrow_back" data-size="14"></span>
+          <span>返回工作台</span>
+        </button>
+
+        <div class="flex items-center gap-sm">
+          <div class="brand-mark"><span data-icon="auto_fix_high" data-size="16"></span></div>
+          <span class="t-headline-md c-surface">ComfyPS</span>
+          <span class="btn-chip" style="pointer-events: none;">设置中心</span>
+        </div>
+
+        <div class="v-sep"></div>
+        <span class="t-label-sm c-outline">Rust 后端连接、内嵌管道与提示词预设</span>
+      </div>
+
+      <div class="flex items-center gap-sm">
+        <div class="status-pill">
+          <span id="settings-header-dot" class="dot success"></span>
+          <span id="settings-header-text" class="t-mono-sm c-surface">Rust 引擎在线</span>
+          <span id="settings-header-host" class="t-mono-sm c-outline">127.0.0.1:3000</span>
+        </div>
+
+        <button type="button" id="save-all-settings-btn" class="btn-primary">
+          <span data-icon="save" data-size="14"></span>
+          <span>保存全部配置</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="pool-body">
+      <aside class="settings-nav-aside">
+        <nav class="flex flex-col gap-xs" aria-label="设置分类">
+          <button type="button" data-settings-tab="backend" class="settings-nav-btn active">
+            <span data-icon="hub" data-size="16"></span>
+            <span>Rust 后端与内嵌管道</span>
+          </button>
+          <button type="button" data-settings-tab="presets" class="settings-nav-btn">
+            <span data-icon="auto_awesome" data-size="16"></span>
+            <span>提示词预设库</span>
+          </button>
+          <button type="button" data-settings-tab="ps-sync" class="settings-nav-btn">
+            <span data-icon="layers" data-size="16"></span>
+            <span>PS 图层与缓存</span>
+          </button>
+          <button type="button" data-settings-tab="sample-predict" class="settings-nav-btn">
+            <span data-icon="auto_awesome_motion" data-size="16"></span>
+            <span>AI 样片预测与追色</span>
+          </button>
+          <button type="button" data-settings-tab="shortcuts" class="settings-nav-btn">
+            <span data-icon="keyboard" data-size="16"></span>
+            <span>快捷键设置</span>
+          </button>
+        </nav>
+
+        <div class="card-low" style="background: var(--surface-container);">
+          <span class="t-label-sm c-surface">ComfyPS UXP 插件</span>
+          <span id="plugin-env-badge" class="t-mono-sm c-outline">v2.4.0 · PS 2025+</span>
+        </div>
+      </aside>
+
+      <main class="settings-main">
+        <div class="settings-container">
+          <div id="settings-toast" class="card-low hidden" style="border-color: var(--primary); flex-direction: row; align-items: center;">
+            <span class="c-primary" data-icon="check_circle" data-size="15"></span>
+            <span id="settings-toast-text" class="t-label-sm c-surface">配置已保存</span>
+          </div>
+
+          <!-- PANEL 1: Rust 后端与内嵌管道 -->
+          <div id="settings-panel-backend" class="settings-panel flex flex-col gap-xl">
+            <section class="flex flex-col gap-md">
+              <div class="flex items-center justify-between gap-md">
+                <div>
+                  <h1 class="t-headline-lg c-surface">Rust 后端引擎连接</h1>
+                  <p class="t-body-md c-variant">PS 插件为纯前端，由 Rust 中间层统一调度 ComfyUI (Qwen-Image 2.1) 并管理撤销栈与选区存储。</p>
+                </div>
+                <button type="button" id="test-conn-btn" class="btn-secondary lg shrink-0">
+                  <span data-icon="network_check" data-size="15"></span>
+                  <span>测试节点连接</span>
+                </button>
+              </div>
+
+              <div class="settings-card grid-3">
+                <div class="flex flex-col gap-xs">
+                  <span class="t-label-sm c-outline">主力推理模型</span>
+                  <span id="settings-gpu-label" class="t-title-sm c-surface">Qwen-Image 2.1</span>
+                </div>
+                <div class="flex flex-col gap-xs">
+                  <span class="t-label-sm c-outline">引擎握手状态</span>
+                  <span id="ws-latency" class="t-mono-sm c-success">等待检测...</span>
+                </div>
+                <div class="flex flex-col gap-xs">
+                  <span class="t-label-sm c-outline">Rust 撤销 / 选区存储</span>
+                  <span id="settings-undo-summary" class="t-mono-sm c-surface">已启用 · 50 步快照</span>
+                </div>
+              </div>
+
+              <div class="settings-card grid-2" style="gap: 16px;">
+                <label class="flex flex-col gap-xs">
+                  <span class="t-label-sm c-variant">Rust 后端服务地址</span>
+                  <input id="cfg-rust-url" type="text" class="input-field t-mono-sm" value="http://127.0.0.1:3000">
+                </label>
+
+                <label class="flex flex-col gap-xs">
+                  <span class="t-label-sm c-variant">下游 ComfyUI 节点 (Rust 托管)</span>
+                  <input id="cfg-comfy-url" type="text" class="input-field t-mono-sm" value="http://127.0.0.1:8188">
+                </label>
+
+                <label class="flex flex-col gap-xs">
+                  <div class="flex items-center justify-between">
+                    <span class="t-label-sm c-variant">Rust 历史撤销栈上限</span>
+                    <span id="concurrency-val" class="t-mono-sm c-surface">50 步</span>
+                  </div>
+                  <input id="concurrency-slider" type="range" min="10" max="100" value="50" step="10">
+                </label>
+
+                <label class="flex flex-col gap-xs">
+                  <div class="flex items-center justify-between">
+                    <span class="t-label-sm c-variant">单次推理超时阈值</span>
+                    <span id="timeout-val" class="t-mono-sm c-surface">120 s</span>
+                  </div>
+                  <input id="timeout-slider" type="range" min="15" max="300" value="120" step="15">
+                </label>
+              </div>
+            </section>
+
+            <section class="flex flex-col gap-md" style="padding-top: 16px; border-top: 1px solid var(--outline-variant);">
+              <div>
+                <h2 class="t-headline-md c-surface">Rust 内嵌工作流管道 (Qwen-Image 2.1)</h2>
+                <p class="t-body-md c-variant">JSON 工作流已编译嵌入 Rust 后端，前端插件仅通过管道 ID 调用并同步选区与撤销记录。</p>
+              </div>
+              <div id="embedded-pipelines-list" class="flex flex-col gap-sm"></div>
+            </section>
+          </div>
+
+          <!-- PANEL 2: 提示词预设库 -->
+          <div id="settings-panel-presets" class="settings-panel hidden flex-col gap-lg">
+            <div class="flex items-center justify-between gap-md">
+              <div>
+                <h1 class="t-headline-lg c-surface">提示词预设库</h1>
+                <p class="t-body-md c-variant">管理精修高频使用的提示词模板，保存后自动同步到右侧精修面板。</p>
+              </div>
+              <button type="button" id="open-add-preset-btn" class="btn-primary lg shrink-0">
+                <span data-icon="add" data-size="15"></span>
+                <span>新建预设</span>
+              </button>
+            </div>
+            <div id="settings-presets-list" class="flex flex-col gap-sm"></div>
+          </div>
+
+          <!-- PANEL 3: PS 图层与缓存 -->
+          <div id="settings-panel-ps-sync" class="settings-panel hidden flex-col gap-lg">
+            <div>
+              <h1 class="t-headline-lg c-surface">PS 图层与缓存策略</h1>
+              <p class="t-body-md c-variant">设置 AI 结果回传至 Photoshop 文档的图层模式与临时缓存空间。</p>
+            </div>
+
+            <div class="settings-card flex flex-col gap-md">
+              <div class="flex items-center justify-between gap-md">
+                <div class="flex flex-col gap-xs">
+                  <span class="t-title-sm c-surface">非破坏性回传模式</span>
+                  <span class="t-body-md c-variant">每次推理结果在 PS 中自动新建智能对象图层</span>
+                </div>
+                <input id="cfg-non-destructive" type="checkbox" checked class="studio-check">
+              </div>
+
+              <div class="h-sep"></div>
+
+              <div class="flex items-center justify-between gap-md">
+                <div class="flex flex-col gap-xs">
+                  <span class="t-title-sm c-surface">自动同步 PS 当前选区</span>
+                  <span class="t-body-md c-variant">在 PS 中框选后读取文档，自动载入为 AI 遮罩</span>
+                </div>
+                <input id="cfg-auto-sync-sel" type="checkbox" checked class="studio-check">
+              </div>
+            </div>
+
+            <div class="settings-card flex items-center justify-between gap-md">
+              <div class="flex flex-col gap-xs">
+                <span class="t-title-sm c-surface">本地推理与历史临时缓存</span>
+                <span id="cache-stats-label" class="t-mono-sm c-outline">检测中...</span>
+              </div>
+              <button type="button" id="clear-cache-btn" class="btn-danger">清理临时缓存</button>
+            </div>
+          </div>
+
+          <!-- PANEL 4: AI 样片预测与追色 -->
+          <div id="settings-panel-sample-predict" class="settings-panel hidden flex-col gap-xl">
+            <div>
+              <h1 class="t-headline-lg c-surface">AI 样片预测与追色策略</h1>
+              <p class="t-body-md c-variant">配置导入客片时的智能样片推荐权重、本季新片加权及 Qwen-Image 2.1 全局肤色保护参数。</p>
+            </div>
+
+            <div class="settings-card flex flex-col gap-md">
+              <div class="flex items-center justify-between gap-md">
+                <div class="flex flex-col gap-xs">
+                  <span class="t-title-sm c-surface">导入图片自动预测样片</span>
+                  <span class="t-body-md c-variant">读取 PS 图层或导入客片文件夹时，自动计算光影与色调契合度并推荐 Top 3 样片</span>
+                </div>
+                <input id="cfg-auto-predict" type="checkbox" checked class="studio-check">
+              </div>
+              <div class="h-sep"></div>
+              <div class="flex items-center justify-between gap-md">
+                <div class="flex flex-col gap-xs">
+                  <span class="t-title-sm c-surface">本季新片推荐加权 (+10%)</span>
+                  <span class="t-body-md c-variant">公司阶段性上新样片在相似契合度下优先排在推荐首位，加速新片风格落地</span>
+                </div>
+                <input id="cfg-new-boost" type="checkbox" checked class="studio-check">
+              </div>
+              <div class="h-sep"></div>
+              <div class="flex items-center justify-between gap-md">
+                <div class="flex flex-col gap-xs">
+                  <span class="t-title-sm c-surface">人物肤色自然保护优先</span>
+                  <span class="t-body-md c-variant">追色迁移时自动锁定人像皮肤区域，防止环境偏色过度影响人物肤质</span>
+                </div>
+                <input id="cfg-skin-priority" type="checkbox" checked class="studio-check">
+              </div>
+            </div>
+
+            <div class="settings-card flex flex-col gap-lg">
+              <label class="flex flex-col gap-xs">
+                <div class="flex items-center justify-between">
+                  <span class="t-label-sm c-variant">全局追色迁移强度权重</span>
+                  <span id="cfg-color-weight-val" class="t-mono-sm c-surface">78%</span>
+                </div>
+                <input id="cfg-color-weight-slider" type="range" min="10" max="100" value="78" step="1">
+              </label>
+
+              <label class="flex flex-col gap-xs">
+                <div class="flex items-center justify-between">
+                  <span class="t-label-sm c-variant">人物肤色保护力度</span>
+                  <span id="cfg-skin-protect-val" class="t-mono-sm c-surface">85%</span>
+                </div>
+                <input id="cfg-skin-protect-slider" type="range" min="0" max="100" value="85" step="1">
+              </label>
+
+              <label class="flex flex-col gap-xs">
+                <div class="flex items-center justify-between">
+                  <span class="t-label-sm c-variant">样片最低预测契合度阈值</span>
+                  <span id="cfg-predict-threshold-val" class="t-mono-sm c-surface">75%</span>
+                </div>
+                <input id="cfg-predict-threshold-slider" type="range" min="50" max="95" value="75" step="1">
+              </label>
+            </div>
+          </div>
+
+          <!-- PANEL 5: 快捷键设置 -->
+          <div id="settings-panel-shortcuts" class="settings-panel hidden flex-col gap-lg">
+            <div class="flex items-center justify-between gap-md">
+              <div>
+                <h1 class="t-headline-lg c-surface">快捷键设置</h1>
+                <p class="t-body-md c-variant">沿用 Photoshop 操作习惯，点击右侧按键可自定义绑定，保存后立即生效。</p>
+              </div>
+              <button type="button" id="reset-shortcuts-btn" class="btn-secondary">
+                <span data-icon="restart_alt" data-size="14"></span>
+                <span>恢复默认</span>
+              </button>
+            </div>
+
+            <div id="shortcuts-list" class="settings-card" style="padding: 0;"></div>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Modal: Add Prompt Preset -->
+  <div id="modal-add-preset" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="flex items-center justify-between">
+        <h3 class="t-headline-md c-surface">新建提示词预设</h3>
+        <button type="button" id="close-preset-modal-btn" class="icon-mini-btn"><span data-icon="close" data-size="16"></span></button>
+      </div>
+      <label class="flex flex-col gap-xs">
+        <span class="t-label-sm c-variant">预设名称</span>
+        <input id="new-preset-title" type="text" class="input-field" placeholder="例如：去背景灯架与反光板">
+      </label>
+      <label class="flex flex-col gap-xs">
+        <span class="t-label-sm c-variant">适用模块</span>
+        <select id="new-preset-category" class="input-field">
+          <option value="remove">AI 移除</option>
+          <option value="edit">AI 编辑</option>
+          <option value="color">AI 追色</option>
+        </select>
+      </label>
+      <label class="flex flex-col gap-xs">
+        <span class="t-label-sm c-variant">提示词内容</span>
+        <textarea id="new-preset-prompt" rows="3" class="textarea-field" placeholder="输入中文或英文精修指令..."></textarea>
+      </label>
+      <div class="flex justify-end gap-sm">
+        <button type="button" id="cancel-preset-modal-btn" class="btn-secondary">取消</button>
+        <button type="button" id="confirm-add-preset-btn" class="btn-primary">保存预设</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Upload Reference Sample -->
+  <div id="modal-upload-sample" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="flex items-center justify-between">
+        <h3 class="t-headline-md c-surface">上传参考样片</h3>
+        <button type="button" id="close-sample-modal-btn" class="icon-mini-btn"><span data-icon="close" data-size="16"></span></button>
+      </div>
+      <div class="flex items-center gap-sm">
+        <button type="button" id="pick-sample-file-btn" class="btn-secondary">
+          <span data-icon="add_photo_alternate" data-size="14"></span>
+          <span>选择样片图片</span>
+        </button>
+        <span id="picked-sample-file-name" class="t-mono-sm c-outline truncate">未选择文件</span>
+      </div>
+      <label class="flex flex-col gap-xs">
+        <span class="t-label-sm c-variant">样片标题</span>
+        <input id="new-sample-title" type="text" class="input-field" placeholder="例如：2026 秋冬 · 暮光奶油">
+      </label>
+      <div class="grid-2">
+        <label class="flex flex-col gap-xs">
+          <span class="t-label-sm c-variant">分类</span>
+          <select id="new-sample-category" class="input-field">
+            <option value="new">阶段新片</option>
+            <option value="regular">常规主打品</option>
+            <option value="draft">个人本地参考</option>
+          </select>
+        </label>
+        <label class="flex flex-col gap-xs">
+          <span class="t-label-sm c-variant">适用场景</span>
+          <input id="new-sample-scene" type="text" class="input-field" value="棚拍人像 / 外景">
+        </label>
+      </div>
+      <label class="flex flex-col gap-xs">
+        <span class="t-label-sm c-variant">调色师基准说明</span>
+        <textarea id="new-sample-note" rows="2" class="textarea-field" placeholder="描述高光色温、阴影氛围与肤色明度建议..."></textarea>
+      </label>
+      <div class="flex justify-end gap-sm">
+        <button type="button" id="cancel-sample-modal-btn" class="btn-secondary">取消</button>
+        <button type="button" id="confirm-upload-sample-btn" class="btn-primary">上传并提取色域特征</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="icons.js"></script>
+  <script src="ps-bridge.js"></script>
+  <script src="api-client.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

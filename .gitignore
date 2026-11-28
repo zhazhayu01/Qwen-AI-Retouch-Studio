@@ -1,0 +1,29 @@
+# Rust build artifacts
+/target/
+
+# Runtime logs & local synced user state
+/data/uxp-lite.log
+/data/ui_sync.json
+/data/settings.json
+/data/company_samples/
+*.log
+*.dmp
+
+# Local FRP binary & private tunnel credentials (use frp/frpc.toml.example as template)
+/frp/frpc.exe
+/frp/frpc.toml
+
+# Local models / weights (managed inside ComfyUI)
+/models/
+*.safetensors
+*.onnx
+*.gguf
+*.ckpt
+*.pth
+
+# OS / Editor junk
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

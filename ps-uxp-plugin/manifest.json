@@ -1,0 +1,46 @@
+{
+  "id": "com.comfyps.studio",
+  "name": "ComfyPS Studio",
+  "version": "2.4.0",
+  "main": "index.html",
+  "manifestVersion": 5,
+  "host": [
+    {
+      "app": "PS",
+      "minVersion": "24.5.0"
+    }
+  ],
+  "entrypoints": [
+    {
+      "type": "panel",
+      "id": "comfyps.workbench",
+      "label": {
+        "default": "ComfyPS 精修工作台",
+        "en": "ComfyPS Studio"
+      },
+      "minimumSize": {
+        "width": 920,
+        "height": 620
+      },
+      "maximumSize": {
+        "width": 2560,
+        "height": 1600
+      },
+      "preferredDockedSize": {
+        "width": 1280,
+        "height": 860
+      },
+      "preferredFloatingSize": {
+        "width": 1280,
+        "height": 860
+      }
+    }
+  ],
+  "requiredPermissions": {
+    "network": {
+      "domains": "all"
+    },
+    "localFileSystem": "fullAccess",
+    "clipboard": "readAndWrite"
+  }
+}

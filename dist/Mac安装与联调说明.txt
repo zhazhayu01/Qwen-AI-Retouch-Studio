@@ -1,0 +1,24 @@
+Qwen AI 精修 (精简版) v1.0.0 (插件清单 v1.3.0) — macOS 安装与联调说明
+====================================================================
+
+【v1.0.0 归档版核心更新】
+  1. 全新「智能选区」Tab（ComfyUI SAM 3.1 + 可选 ViTMatte 精边）：
+     - 支持任意中英文道具/背景/穿帮词识别，内置海马体室内棚拍宽泛快捷词库。
+     - 新增「双击预览图放大」独立高清选区窗口（1080x800 可调大小，1200px 高清底图）：
+       * 支持 点选 (+/-)、拖拽框选（专治花纹/多片拼接道具）、+ 新物体（多物体独立叠加）。
+       * 内置「花纹补洞连片」（闭运算 + 内部封闭空洞自动填平）。
+       * 支持一键 载入 PS 选区 / 图层蒙版 / +曲线 / 送 AI 消除 / 送 AI 修复/展平。
+  2. 完整保留 1:1 零偏移回贴、超限自动 VOSR2 高清修复、超限自动分块 1:1 推理、
+     智能对象非破坏性图层、单步 Ctrl+Z 撤回与 Web 工作台多端实时同步。
+  3. manifest.json 版本号递增为 1.3.0，可直接无缝覆盖旧版 v1.2.0 无需先卸载。
+
+【一、安装到 macOS Photoshop（不需要装 UDT）】
+  方式 A：直接双击 `Qwen-AI-Retouch-Lite-v1.0.0.ccx` 覆盖更新（Creative Cloud 自动安装）。
+  方式 B：使用 Mac 终端自带 Adobe 安装器命令：
+    "/Library/Application Support/Adobe/Adobe Desktop Common/RemoteComponents/UPI/UnifiedPluginInstallerAgent/UnifiedPluginInstallerAgent.app/Contents/MacOS/UnifiedPluginInstallerAgent" --install 
+  （末尾留空格后把 `.ccx` 文件拖进终端按回车；安装完成后按 Cmd+Q 完全退出并重启 Photoshop。）
+
+【二、局域网 / 远程网关地址配置】
+  打开 Photoshop → 增效工具 → Qwen AI 精修 → 右上角「设置」→ Rust 本地网关地址：
+    http://<Windows显卡主机局域网IP>:3000
+  （点击「测试连接」显示已连接后，点击底部「保存设置」即可开始使用。）

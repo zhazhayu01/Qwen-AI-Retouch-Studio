@@ -1,0 +1,23 @@
+# Copy this file to `frp/frpc.toml` and fill in your own FRP server address & token.
+serverAddr = "YOUR_FRP_SERVER_IP"
+serverPort = 7000
+
+auth.method = "token"
+auth.token = "YOUR_FRP_TOKEN"
+
+loginFailExit = false
+
+transport.tcpMux = true
+transport.tcpMuxKeepaliveInterval = 30
+transport.heartbeatInterval = 30
+transport.heartbeatTimeout = 90
+
+log.to = "console"
+log.level = "info"
+
+[[proxies]]
+name = "portrait-erase-web"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 3000
+remotePort = 30000

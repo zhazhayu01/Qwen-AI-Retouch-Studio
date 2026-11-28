@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Qwen AI 精修 · 精简版</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+
+    <!-- ==================== VIEW 1 & 2: MAIN PANEL ==================== -->
+    <div id="view-main" class="view">
+      <!-- Compact Header (34px) -->
+      <div class="header">
+        <div class="header-left">
+          <div id="status-dot" class="status-dot connecting" data-tip="绿点=Rust 网关与 ComfyUI 均在线；红点=未连接，请检查后端或 ComfyUI 是否启动。"></div>
+          <div id="btn-selection-pill" role="button" tabindex="0" class="selection-pill mono" data-tip="显示当前 PS 文档尺寸与选区大小，点击可手动刷新。有选区时走 1:1 局部块精准处理，无选区时自动走整图模式。">
+            检测选区中...
+          </div>
+        </div>
+        <div class="header-actions">
+          <div id="btn-refresh-sel" role="button" tabindex="0" class="header-pill-btn" data-tip="立即刷新当前 PS 文档选区状态，并重新检测本地 Rust 网关与 ComfyUI 在线状态。">刷新</div>
+          <div id="btn-open-settings" role="button" tabindex="0" class="header-pill-btn" data-tip="打开后端网关、孤海裁剪倍率、单块推理上限与语义预设模板管理。">设置</div>
+        </div>
+      </div>
+
+      <!-- Mode Tabs (30px, Flexbox) -->
+      <div class="mode-tabs" role="tablist">
+        <div id="tab-standard" role="tab" tabindex="0" aria-selected="true" class="mode-tab active" data-tip="内置高频商业精修预设（智能消除、去褶皱、发丝补全、服装平整等），点选后直接一键生成。">标准精修</div>
+        <div id="tab-freeform" role="tab" tabindex="0" aria-selected="false" class="mode-tab" data-tip="用自然语言输入任意修图指令；支持上传或提取 PS 当前图层作为参考图（图2）进行元素/材质替换。">自由编辑</div>
+        <div id="tab-seg" role="tab" tabindex="0" aria-selected="false" class="mode-tab" data-tip="本地毫秒级人像智能分割（CUDA 13 加速），支持一键抠人、选区/蒙版/曲线层写回，以及一键送入 Qwen AI 精修。">智能选区</div>
+      </div>
+
+      <!-- Main Body -->
+      <div class="main-body">
+        <div class="work-panel">
+
+          <!-- Panel A: 标准精修 -->
+          <div id="panel-standard" class="section-block">
+            <div id="preset-grid" class="preset-grid"></div>
+            <div class="field-head">
+              <span class="field-hint">可选补充微调（消除时可填被遮挡文字）</span>
+            </div>
+            <input id="input-tweak" type="text" class="ps-input">
+          </div>
+
+          <!-- Panel B: 自由编辑 -->
+          <div id="panel-freeform" class="section-block hidden">
+            <div class="field-head">
+              <span class="field-hint">编辑指令（有选区=局部 / 无选区=整图）</span>
+              <div id="btn-clear-prompt" role="button" tabindex="0" class="text-btn-sm">清空</div>
+            </div>
+            <textarea id="textarea-prompt" class="ps-textarea"></textarea>
+
+            <div class="pill-row">
+              <div role="button" tabindex="0" class="quick-pill" data-pill="修复崩坏的手指和人脸，保持其他区域完全不变">修复手脸</div>
+              <div role="button" tabindex="0" class="quick-pill" data-pill="移除画面中所有水印和文字">去满屏水印</div>
+              <div role="button" tabindex="0" class="quick-pill" data-pill="参考图2的材质与元素进行自然替换，保持原光影">参考替换</div>
+              <div role="button" tabindex="0" class="quick-pill" data-pill="给黑白照片自然上色，色彩真实柔和">黑白上色</div>
+              <div role="button" tabindex="0" class="quick-pill" data-pill="保持原有光影质感与周围纹理完全一致">保持原光影</div>
+            </div>
+
+            <!-- Optional Reference Image Slot (image_02) -->
+            <div id="ref-slot-empty" class="ref-slot">
+              <span class="ref-slot-label" data-tip="可选图2参考图：用于双图替换道具/衣物/材质，在指令里写「参考图2」即可生效。">参考图（可选·双图替换元素）</span>
+              <div class="ref-slot-actions">
+                <div id="btn-ref-upload" role="button" tabindex="0" class="btn-secondary" data-tip="从本地硬盘选择一张图片作为参考图（图2）。">上传</div>
+                <div id="btn-ref-layer" role="button" tabindex="0" class="btn-secondary" data-tip="极速提取 PS 当前选中图层的有效像素作为参考图（自动裁掉透明边并白底合成）。">取当前图层</div>
+              </div>
+            </div>
+
+            <div id="ref-slot-filled" class="ref-slot filled hidden">
+              <div class="ref-preview-wrap">
+                <img id="ref-thumb" class="ref-thumb" src="" alt="参考图">
+                <div class="ref-meta">
+                  <span id="ref-filename" class="ref-name">参考图</span>
+                  <span id="ref-dim" class="ref-dim mono">--</span>
+                </div>
+              </div>
+              <div id="btn-ref-clear" role="button" tabindex="0" class="btn-secondary danger-outline" data-tip="移除当前参考图，恢复单图自由编辑模式。">清除</div>
+            </div>
+          </div>
+
+          <!-- Panel C: 智能选区 (SAM 3.1 Open-Vocabulary Props / BG / Blemish -> Qwen-Image-2.1) -->
+          <div id="panel-seg" class="section-block hidden" style="margin-bottom:0;">
+            <!-- Status Bar -->
+            <div class="seg-status-bar">
+              <div class="seg-status-left">
+                <div id="seg-status-dot" class="seg-dot"></div>
+                <span id="seg-status-text" class="seg-status-text mono">等待同步 PS 画布</span>
+              </div>
+              <div id="seg-btn-refresh" role="button" tabindex="0" class="header-pill-btn" data-tip="重新抓取当前 PS 画布（如液化、裁剪或贴图后点击同步）。">同步画布</div>
+            </div>
+
+            <!-- Open-Vocabulary Semantic Input -->
+            <div class="seg-search-row">
+              <input id="seg-input-term" type="text" class="ps-input seg-term-input" placeholder="自定义词（如 圣诞树、花墙、气球、三脚架）">
+              <div id="seg-btn-add-inc" role="button" tabindex="0" class="seg-search-btn primary" data-tip="按语义词选中目标区域（回车快捷触发）。">选中</div>
+              <div id="seg-btn-add-exc" role="button" tabindex="0" class="seg-search-btn danger" data-tip="从当前选区中排除该目标（Alt+回车快捷触发）。">排除</div>
+            </div>
+
+            <!-- Active Selected Terms Chips -->
+            <div class="seg-active-bar">
+              <div id="seg-active-chips" class="seg-active-chips"></div>
+              <div class="seg-head-actions">
+                <div id="seg-btn-invert" role="button" tabindex="0" class="seg-mini-btn" data-tip="反选当前语义蒙版。">反选</div>
+                <div id="seg-btn-clear-tags" role="button" tabindex="0" class="seg-mini-btn" data-tip="清空当前全部语义词。">清空</div>
+              </div>
+            </div>
+
+            <!-- Zero-Canvas Live Interactive Preview (Double-click or click 放大 to open standalone HD selection window!) -->
+            <div id="seg-preview-box" class="seg-preview-box" data-tip="双击预览图打开独立高清大图选区窗口；也可直接左键点选物体（绿点+）/ 右键排除（红点-）。">
+              <div id="seg-preview-stage" class="seg-preview-stage hidden">
+                <img id="seg-preview-img" class="seg-preview-img" src="" alt="语义选区预览">
+                <div id="seg-point-layer" class="seg-point-layer"></div>
+              </div>
+              <div id="seg-preview-empty" class="seg-preview-empty">
+                <span>点击「同步画布」载入预览</span>
+                <span class="seg-preview-sub">双击预览图可打开独立高清大窗选区</span>
+              </div>
+              <div id="seg-btn-open-zoom" role="button" tabindex="0" class="seg-zoom-open-pill" data-tip="打开独立高清大窗（1080×800）进行精准点选、拖拽框选与多物体追加。">放大选区 ⤢</div>
+              <div id="seg-preview-meta" class="seg-preview-meta mono"></div>
+            </div>
+
+            <!-- Quick Studio Terms (Left-click = +Include, Right-click/Alt = -Exclude) -->
+            <div class="seg-section-head">
+              <span class="seg-section-title">常用道具 / 背景 / 穿帮词</span>
+              <span class="seg-hint-inline">左键+选 · 右键/Alt-排除</span>
+            </div>
+            <div id="seg-tag-matrix" class="seg-tag-matrix"></div>
+
+            <!-- Edge Fine-Tuning -->
+            <div class="slider-row" style="margin-top:6px;">
+              <div class="slider-head">
+                <span class="slider-label">选区外扩 / 内缩</span>
+                <span id="seg-val-expand" class="slider-val mono">0px</span>
+              </div>
+              <input id="seg-slider-expand" type="range" min="-20" max="20" step="1" value="0" class="ps-slider">
+            </div>
+
+            <div class="slider-row">
+              <div class="slider-head">
+                <span class="slider-label">边缘羽化</span>
+                <span id="seg-val-feather" class="slider-val mono">0px</span>
+              </div>
+              <input id="seg-slider-feather" type="range" min="0" max="30" step="1" value="0" class="ps-slider">
+            </div>
+
+            <div class="seg-opt-row">
+              <div class="check-item" style="margin-right:10px;" data-tip="自动做闭运算与内部封闭空洞填充，专治花纹礼盒、亮片、反光物体“选一半儿、里面坑坑洼洼”（推荐开启）。">
+                <input id="seg-chk-fill-holes" type="checkbox" checked>
+                <span class="check-text">花纹补洞连片</span>
+              </div>
+              <div class="check-item" data-tip="开启后使用 ViTMatte 边缘二次平滑（约 +2s），适合做精细蒙版调色；送 Qwen 修复时默认关闭最快。">
+                <input id="seg-chk-vitmatte" type="checkbox">
+                <span class="check-text">ViTMatte精边</span>
+              </div>
+            </div>
+
+            <!-- Native PS Actions -->
+            <div class="seg-action-row">
+              <div id="seg-act-selection" role="button" tabindex="0" class="seg-act-btn" data-tip="1:1 写入为 PS 活动选区（支持 Ctrl+Z 单步撤回）。">载入选区</div>
+              <div id="seg-act-mask" role="button" tabindex="0" class="seg-act-btn" data-tip="为当前图层生成 1:1 语义蒙版。">图层蒙版</div>
+              <div id="seg-act-curves" role="button" tabindex="0" class="seg-act-btn" data-tip="新建带当前语义蒙版的曲线调整层。">+曲线</div>
+            </div>
+
+            <!-- Dual Primary CTAs: Direct Handoff to Qwen-Image-2.1 -->
+            <div class="seg-cta-row">
+              <div id="seg-act-send-erase" role="button" tabindex="0" class="seg-cta-btn erase" data-tip="写入选区并切入「智能消除」，一键清除穿帮、电线、路人或多余道具。">
+                <span>送 AI 消除</span>
+              </div>
+              <div id="seg-act-send-repair" role="button" tabindex="0" class="seg-cta-btn repair" data-tip="写入选区并切入「AI 修复/展平」（桌布/背景自动联动去褶皱，服装自动联动服装平整）。">
+                <span>送 AI 修复/展平</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Shared Real Qwen-Image-2.1 Controls -->
+          <div id="qwen-shared-controls" class="section-block" style="margin-bottom:0;">
+            <div id="row-lora-strength" class="slider-row" data-tip="控制「万物移除 Remove LoRA」强度（推荐 100%）。值越高清除越彻底；若有残留请保持 100%。">
+              <div class="slider-head">
+                <span id="label-lora-strength" class="slider-label">移除强度 (Remove LoRA)</span>
+                <span id="val-lora-strength" class="slider-val mono">100%</span>
+              </div>
+              <input id="slider-lora-strength" type="range" min="0" max="100" step="1" value="100" class="ps-slider">
+            </div>
+
+            <div id="row-feather" class="slider-row" data-tip="选区边缘融合羽化宽度（像素，推荐 6-12px）。0px 为硬切；背景/皮肤修补建议 8-16px，建筑硬边缘建议 2-4px。">
+              <div class="slider-head">
+                <span class="slider-label">边缘羽化</span>
+                <span id="val-feather" class="slider-val mono">8px</span>
+              </div>
+              <input id="slider-feather" type="range" min="0" max="50" step="1" value="8" class="ps-slider">
+            </div>
+
+            <div class="compact-row">
+              <div class="seg-group" role="group">
+                <div id="mode-fast" role="button" tabindex="0" class="seg-btn active" data-mode="fast" data-tip="Qwen-Image-2.1 Turbo 9步高速推理（约 5-12 秒），兼顾速度与画质，日常修图首选。">极速</div>
+                <div id="mode-precision" role="button" tabindex="0" class="seg-btn" data-mode="precision" data-tip="Qwen-Image-2.1 Base 24步完整推理（耗时约 2-3 倍），适合复杂光影、精细纹理或疑难区域。">精修</div>
+              </div>
+              <div class="checks-inline">
+                <div class="check-item" id="wrap-color-restore" data-tip="启用孤海 IRLS + 接缝环颜色校准，自动消除模型轻微偏色/发暗（推荐开启）。黑白上色或大幅改色时请取消勾选。">
+                  <input id="chk-color-restore" type="checkbox" checked>
+                  <span class="check-text">颜色还原</span>
+                </div>
+                <div class="check-item" id="wrap-auto-mask" data-tip="默认关闭：直接输出 1:1 透明局部图层，零冗余蒙版；勾选后：输出完整局部块并附带真实 1:1 选区图层蒙版，便于画笔微调。">
+                  <input id="chk-auto-mask" type="checkbox">
+                  <span class="check-text">带蒙版</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Primary CTA -->
+          <div id="btn-generate" role="button" tabindex="0" class="btn-primary" data-tip="以 1:1 局部像素提交异步推理任务（快捷键 Alt+G），完成后自动贴回 PS 新图层，不阻塞继续修图。">
+            <span class="spacer"></span>
+            <span id="btn-generate-text" class="btn-primary-label">生成到新图层</span>
+            <span class="shortcut-hint mono">Alt+G</span>
+          </div>
+        </div>
+
+        <!-- Async Task Queue -->
+        <div class="queue-section">
+          <div class="queue-header">
+            <span id="queue-title" class="queue-title mono">任务队列 (0)</span>
+            <div id="btn-clear-queue" role="button" tabindex="0" class="text-btn">清空已完成</div>
+          </div>
+          <div id="queue-list" class="queue-list">
+            <div class="queue-empty">
+              <span>在 PS 中框选区域，或直接输入指令</span>
+              <span>点击「生成到新图层」开始异步推理</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== VIEW 3: GATEWAY & WORKFLOW SETTINGS ==================== -->
+    <div id="view-settings" class="view hidden">
+      <div class="header">
+        <div class="header-left">
+          <div id="btn-settings-back" role="button" tabindex="0" class="back-btn" data-tip="返回主工作面板。">← 返回</div>
+          <span class="header-title">后端与工作流设置</span>
+        </div>
+      </div>
+
+      <div class="settings-scroll">
+        <!-- Connection Card -->
+        <div class="card">
+          <div class="slider-row" style="margin-bottom:4px;">
+            <span class="slider-label" style="margin-bottom:4px;">Rust 本地网关地址</span>
+            <div class="inline-flex">
+              <input id="input-gateway-url" type="text" class="ps-input mono" value="http://127.0.0.1:3000" style="flex:1;">
+              <div id="btn-test-conn" role="button" tabindex="0" class="btn-secondary tall">测试连接</div>
+            </div>
+          </div>
+          <div class="card-divider">
+            <div class="kv-row">
+              <span class="kv-key">推理引擎:</span>
+              <div class="inline-flex">
+                <span id="info-engine" class="kv-val mono">Qwen-Image-2.1 Turbo 9步</span>
+                <span id="info-conn-badge" class="pill-offline">未连接</span>
+              </div>
+            </div>
+            <div class="kv-row">
+              <span class="kv-key">显存状态:</span>
+              <span id="info-vram" class="kv-val mono">--</span>
+            </div>
+            <div class="kv-row last">
+              <span class="kv-key">编码加速:</span>
+              <span id="info-encoder" class="kv-val accent mono">--</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- GooHAI Qwen 2.1 Crop & Workflow Card -->
+        <div class="card">
+          <div class="kv-row" style="margin-bottom:8px;">
+            <span class="queue-title">孤海 Qwen 2.1 裁剪与引擎</span>
+            <div class="seg-group" role="group">
+              <div role="button" tabindex="0" class="seg-btn active" data-engine="goohai" style="padding:2px 6px;" data-tip="孤海官方方案：40% 半透明绿幕 + 万物移除 LoRA，保留物体阴影与边缘光影线索，消除最干净（推荐）。">孤海绿幕</div>
+              <div role="button" tabindex="0" class="seg-btn" data-engine="pruna" style="padding:2px 6px;" data-tip="传统红线外轮廓方案：在选区外画红框标记，适用于旧版 Pruna 6步消除 LoRA 或对比测试。">Pruna红线</div>
+            </div>
+          </div>
+
+          <div class="slider-row" data-tip="围绕 PS 选区向外扩充背景上下文的倍率（推荐 1.4x）。1.0x 紧贴选区不扩边；文字替换或大面积补景可调至 1.8x-2.2x 让模型看清周围结构。">
+            <div class="slider-head">
+              <span class="slider-label">上下文裁剪扩展 <span class="slider-hint">(改字调 2.0x)</span></span>
+              <span id="val-context" class="slider-val mono">1.4x</span>
+            </div>
+            <input id="slider-context" type="range" min="10" max="25" step="1" value="14" class="ps-slider">
+          </div>
+
+          <div class="slider-row" data-tip="单次送入显存推理的长边上限（32px 步幅对齐，768-2560px）。选区裁剪块 ≤ 此值时 1:1 原像素直出；爆显存或追求更快速度可降至 1536px / 1024px。">
+            <div class="slider-head">
+              <span class="slider-label">单块推理上限 <span class="slider-hint">(步幅 32px)</span></span>
+              <span id="val-max-infer" class="slider-val mono">1536px</span>
+            </div>
+            <input id="slider-max-infer" type="range" min="768" max="2560" step="32" value="1536" class="ps-slider">
+            <div class="step-chips">
+              <div role="button" tabindex="0" class="step-chip mono" data-infer-preset="1024" data-tip="极速省显存档（长边上限 1024px，适合小显存或快速预览）。">1024</div>
+              <div role="button" tabindex="0" class="step-chip mono" data-infer-preset="1536" data-tip="均衡提速档（长边上限 1536px，12-16GB 显存流畅运行）。">1536</div>
+              <div role="button" tabindex="0" class="step-chip mono" data-infer-preset="2048" data-tip="高清商业档（长边上限 2048px，高细节保真）。">2048</div>
+              <div role="button" tabindex="0" class="step-chip mono last" data-infer-preset="2560" data-tip="极致原像素档（长边上限 2560px，同孤海推荐上限，大区域 1:1 直出）。">2560</div>
+            </div>
+          </div>
+
+          <div class="kv-row last" style="margin-top:2px;" data-tip="自动填实闭合选区内部的镂空洞（适合画笔/套索随手涂抹有漏点时）。使用 PS 精细抠图或环形选区保护中间主体时请保持关闭！">
+            <span class="slider-label">遮罩孔洞自动填充</span>
+            <div id="toggle-fill-holes" role="switch" tabindex="0" aria-checked="false" class="ps-switch">
+              <div class="ps-switch-thumb"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Semantic Prompt Template Editor Card -->
+        <div class="card">
+          <div class="kv-row" style="margin-bottom:6px;">
+            <span class="queue-title">语义提示词模板</span>
+            <div class="inline-flex">
+              <div id="btn-add-preset-toggle" role="button" tabindex="0" class="text-btn accent" style="margin-right:4px;">+ 新增预设</div>
+              <div id="btn-reset-template" role="button" tabindex="0" class="text-btn">恢复默认</div>
+            </div>
+          </div>
+
+          <div id="new-preset-row" class="inline-flex hidden" style="margin-bottom:6px;">
+            <input id="input-new-preset-name" type="text" class="ps-input" placeholder="预设名称（如：眼镜去反光）" style="flex:1;border-color:#1473E6;">
+            <div id="btn-confirm-add-preset" role="button" tabindex="0" class="btn-secondary tall primary-fill">添加</div>
+            <div id="btn-cancel-add-preset" role="button" tabindex="0" class="btn-secondary tall" data-tip="取消新增预设">取消</div>
+          </div>
+
+          <select id="select-template" class="ps-select" style="margin-bottom:6px;"></select>
+
+          <textarea id="textarea-template" class="ps-textarea" style="height:64px;margin-bottom:5px;"></textarea>
+
+          <div class="kv-row last">
+            <span class="slider-hint mono">变量: {tweak}（消除留空=纯移除）</span>
+            <div id="btn-delete-custom-preset" role="button" tabindex="0" class="text-btn danger hidden">删除预设</div>
+          </div>
+        </div>
+
+        <!-- Photoshop Workflow Defaults -->
+        <div class="card">
+          <div class="check-item block" data-tip="把新建图层、写入像素和蒙版合并为 1 条 PS 历史记录，按一次 Ctrl+Z 即可完整撤回（推荐开启）。">
+            <input id="chk-merge-history" type="checkbox" checked>
+            <span class="check-text">合并单步历史记录 (Ctrl+Z 撤回)</span>
+          </div>
+          <div class="check-item block" data-tip="写入 1:1 局部像素后自动转为智能对象图层（默认开启，非破坏性且保留原色域）。">
+            <input id="chk-smart-object" type="checkbox" checked>
+            <span class="check-text">写入为智能对象（非破坏性）</span>
+          </div>
+          <div class="check-item block" data-tip="当选区或整图超过单块推理上限触发缩放时，自动在回贴前执行 VOSR 2.0 高清超分修复，精准还原原像素锐度；1:1 选区自动跳过不耗时。">
+            <input id="chk-hd-restore" type="checkbox" checked>
+            <span class="check-text">超限自动 VOSR2 高清修复（大图防糊）</span>
+          </div>
+          <div class="check-item block" style="margin-bottom:0;" data-tip="当超大选区触发缩放推理时，自动采样周围原图颗粒度并补回传感器噪点，避免修补区域显得过滑。">
+            <input id="chk-preserve-grain" type="checkbox" checked>
+            <span class="check-text">自动保留原图噪点与色彩空间</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-footer">
+        <div id="btn-save-settings" role="button" tabindex="0" class="btn-primary center" data-tip="保存所有工作流设置到本地并立即生效。">
+          <span class="btn-primary-label">保存设置</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Standalone Enlarged HD Selection Dialog (Opened by double-clicking preview or clicking 放大选区) -->
+    <dialog id="seg-zoom-dialog" class="seg-zoom-dialog">
+      <div class="seg-zoom-shell">
+        <div class="seg-zoom-topbar">
+          <div class="seg-zoom-top-left">
+            <div class="seg-group" role="group">
+              <div id="seg-zoom-mode-point" role="button" tabindex="0" class="seg-btn active">点选 (+/-)</div>
+              <div id="seg-zoom-mode-box" role="button" tabindex="0" class="seg-btn">拖拽框选</div>
+            </div>
+            <div id="seg-zoom-new-obj" role="button" tabindex="0" class="seg-zoom-tool-btn primary">+ 新物体</div>
+            <div id="seg-zoom-invert" role="button" tabindex="0" class="seg-zoom-tool-btn">反选</div>
+            <div id="seg-zoom-clear" role="button" tabindex="0" class="seg-zoom-tool-btn">清空</div>
+            <div class="check-item" style="margin-left:8px;">
+              <input id="seg-zoom-fill-holes" type="checkbox" checked>
+              <span class="check-text">花纹补洞</span>
+            </div>
+          </div>
+          <div class="seg-zoom-top-right">
+            <span id="seg-zoom-status" class="seg-zoom-status mono">就绪</span>
+          </div>
+        </div>
+
+        <div id="seg-zoom-viewport" class="seg-zoom-viewport">
+          <div id="seg-zoom-stage" class="seg-zoom-stage">
+            <img id="seg-zoom-img" class="seg-zoom-img" src="" alt="高清大图选区">
+            <div id="seg-zoom-point-layer" class="seg-point-layer"></div>
+            <div id="seg-zoom-box-rect" class="seg-zoom-box-rect hidden"></div>
+          </div>
+        </div>
+
+        <div class="seg-zoom-footer">
+          <div id="seg-zoom-chips" class="seg-zoom-chips"></div>
+          <div class="seg-zoom-footer-actions">
+            <div id="seg-zoom-close" role="button" tabindex="0" class="seg-zoom-act-btn">完成返回</div>
+            <div id="seg-zoom-apply-sel" role="button" tabindex="0" class="seg-zoom-act-btn secondary">载入 PS 选区</div>
+            <div id="seg-zoom-send-erase" role="button" tabindex="0" class="seg-zoom-act-btn erase">送 AI 消除</div>
+            <div id="seg-zoom-send-repair" role="button" tabindex="0" class="seg-zoom-act-btn repair">送 AI 修复</div>
+          </div>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- Custom UXP Instant Floating Tooltip -->
+    <div id="uxp-tooltip" class="uxp-tooltip" role="tooltip"></div>
+
+    <!-- Toast -->
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  </div>
+
+  <script src="api-client.js"></script>
+  <script src="ps-bridge.js"></script>
+  <script src="seg-client.js"></script>
+  <script src="app.js"></script>
+  <script src="seg-panel.js"></script>
+</body>
+</html>
